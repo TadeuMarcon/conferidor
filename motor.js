@@ -3,7 +3,7 @@
  * versão embutida no HTML quando tem número de versão maior.
  */
 (function () {
-  var VERSAO = "0.4.1";
+  var VERSAO = "0.5.0";
   // CONTRATO: formato do resultado que a tela entende. Só aumente junto com uma tela nova.
   // Resultado de conferir(): { corrigir:[item], confirmar:[item], analise:{positivos:[{texto,manual}],atencao:[{texto,manual}]},
   //   info:[texto], finalizado:bool, manualFinalizar:manual, avisos?:[texto], secoes?:[{titulo,subtitulo,cor:"r"|"a"|"n",itens:[item]}] }
@@ -168,8 +168,7 @@
       // ---------- Regime tributário ----------
       var regime = op.regime;
       if (!regime || regime === "auto") {
-        regime = "presumido";
-        if (gru) for (var r0 = 2; r0 < 40; r0++) if (/simples/.test(norm(val(gru, r0, 1)))) regime = "simples";
+        regime = null; var porque = "";
       }
 
       // ---------- Leitura da aba Saídas (inteira) ----------
@@ -197,6 +196,18 @@
         }
         L.push(e);
       }
+      if (!regime) {
+        var guias = L.filter(function (e) { return e.gn === "impostos" && e.valor > 0 && e.venc && e.venc.y >= Y - 1; });
+        var temSimples = guias.some(function (e) { return /simples|\bdas\b/.test(e.txt); });
+        var temPresumido = guias.some(function (e) { return /\bpis\b|cofins|irpj|csll|\bicms\b|\biss\b|darf/.test(e.txt); });
+        var gruSimples = false;
+        if (gru) for (var r0 = 2; r0 < 60; r0++) if (/simples/.test(norm(val(gru, r0, 1)))) gruSimples = true;
+        if (temSimples && !temPresumido) { regime = "simples"; porque = "guias do Simples lançadas em Impostos"; }
+        else if (temPresumido && !temSimples) { regime = "presumido"; porque = "guias de PIS/COFINS/IRPJ/CSLL lançadas em Impostos"; }
+        else if (gruSimples) { regime = "simples"; porque = "Simples Nacional cadastrado na aba Grupos"; }
+        else { regime = "presumido"; porque = "não encontrei guia do Simples"; }
+        if (temSimples && temPresumido) porque += " (há guias dos dois regimes; se estiver errado, escolha o regime na tela)";
+      } else porque = "escolhido na tela";
       function noMes(e) { return e.venc && e.cm === M && e.cy === Y; }
       function vencNoMes(e) { return e.venc && e.venc.m === M && e.venc.y === Y; }
       function desc(e) { return "Linha " + e.linha + " · " + (e.para || "(sem Para Quem)") + " · " + (e.valor == null ? "sem valor" : brl(e.valor)) + " · " + dataTxt(e.venc); }
@@ -205,7 +216,7 @@
 
       info.push("Lançamentos lidos na aba Saídas: " + L.length.toLocaleString("pt-BR") + " (última linha usada: " + (L.length ? L[L.length - 1].linha.toLocaleString("pt-BR") : "-") + ")");
       info.push("Lançamentos de " + nomeMes + ": " + LM.length.toLocaleString("pt-BR"));
-      info.push("Regime considerado: " + (regime === "simples" ? "Simples Nacional" : "Lucro Presumido / Real"));
+      info.push("Regime considerado: " + (regime === "simples" ? "Simples Nacional" : "Lucro Presumido / Real") + " (" + porque + ")");
 
       // ---------- 1. Fórmulas ocultas A–D (aba inteira, todos os meses) ----------
       // Compara cada fórmula com o padrão da própria planilha (o mais frequente), trocando o nº da linha por {r}.
@@ -411,7 +422,7 @@
       var fmt = function (v) { return typeof v === "number" ? v.toLocaleString("pt-BR", { maximumFractionDigits: 2 }) : String(v); };
       if (pro) {
         var rotulos = ["Dias trabalhados", "Média dia faturamento", "Média dia taxas de cartões", "Faturamento Mês", "Taxas Mês"];
-        var probProj = [];
+        var probProj = [], digitIguais = [], digitDif = [];
         for (var k5 = 1; k5 <= 12; k5++) {
           var nAba = abaDoMes[k5], wsK = nAba ? wb.Sheets[nAba] : null, rod = rodapeDe(wsK);
           var tipos = {}; var exemplo = {};
@@ -430,17 +441,18 @@
                 var vAba = wsK && rod != null ? num(wsK, rod + i2, 6 + lado) : null;
                 ref = "digitado";
                 var igual = vAba != null && Math.abs(cp.v - vAba) <= Math.max(0.01, Math.abs(vAba) * 0.001);
-                exemplo[ref + i2 + lado] = XLSX.utils.encode_cell({ r: 2 + i2, c: col5 }) + " = " + fmt(cp.v) +
-                  (vAba != null ? (igual ? " (hoje igual à aba " + nAba + ", mas não acompanha ajustes)" : " (aba " + nAba + ": " + fmt(vAba) + ")") : "");
+                if (igual) ref = "igual";
+                exemplo[ref + i2 + lado] = igual ? null : XLSX.utils.encode_cell({ r: 2 + i2, c: col5 }) + " digitado " + fmt(cp.v) + (vAba != null ? ", na aba " + fmt(vAba) : "");
               }
               if (ref) { tipos[ref] = tipos[ref] || []; tipos[ref].push(XLSX.utils.encode_cell({ r: 2 + i2, c: col5 })); if (!exemplo[ref + i2 + lado]) exemplo[ref + i2 + lado] = null; }
             }
           }
           Object.keys(tipos).forEach(function (t) {
             var cels = tipos[t], faixa = cels.length > 2 ? cels[0] + ":" + cels[cels.length - 1] : cels.join(", ");
-            if (t === "ref") probProj.push(MESES[k5 - 1] + " (" + faixa + "): fórmula com #REF! — o vínculo com a aba do mês foi perdido e os Indicadores de " + MESES[k5 - 1] + " ficam errados");
-            else if (t === "digitado") probProj.push(MESES[k5 - 1] + " (" + faixa + "): valor digitado em vez de vínculo" + Object.keys(exemplo).filter(function (x) { return x.indexOf("digitado") === 0 && exemplo[x]; }).map(function (x) { return " · " + exemplo[x]; }).join(""));
-            else { var pr = t.split(":")[1].split("|"); probProj.push(MESES[k5 - 1] + " (" + faixa + "): fórmulas puxando a aba " + pr[1] + " (" + pr[0] + ") — " + MESES[k5 - 1] + " repete os números de " + pr[0]); }
+            if (t === "ref") probProj.push(MESES[k5 - 1] + " (" + faixa + "): fórmula com #REF!, os Indicadores do mês ficam errados");
+            else if (t === "igual") digitIguais.push(MESES[k5 - 1]);
+            else if (t === "digitado") { var ex = Object.keys(exemplo).filter(function (x) { return x.indexOf("digitado") === 0 && exemplo[x]; }).map(function (x) { return exemplo[x]; }); probProj.push(MESES[k5 - 1] + ": valor digitado diferente da aba do mês (" + ex.slice(0, 2).join("; ") + (ex.length > 2 ? "; e mais " + (ex.length - 2) : "") + ")"); }
+            else { var pr = t.split(":")[1].split("|"); probProj.push(MESES[k5 - 1] + " (" + faixa + "): puxa a aba " + pr[1] + " e repete os números de " + pr[0]); }
           });
           // dias trabalhados x dias com venda (meses já fechados)
           if (wsK && rod != null && k5 <= M) {
@@ -450,7 +462,12 @@
           }
         }
         if (probProj.length) add(corrigir, "Aba Projeções: vínculos com as abas dos meses",
-          "A aba Projeções deve puxar, para cada mês, as células de Projeções e Realidade do rodapé da aba daquele mês (Colar como vínculo). Vínculo errado, valor digitado ou #REF! levam números errados para os Indicadores.", probProj);
+          "Refaça o Colar como vínculo a partir do rodapé da aba de cada mês listado.", probProj);
+        if (digitIguais.length) {
+          var faixaM = digitIguais.length > 2 && MESES.indexOf(digitIguais[digitIguais.length - 1]) - MESES.indexOf(digitIguais[0]) === digitIguais.length - 1 ? digitIguais[0] + " a " + digitIguais[digitIguais.length - 1] : digitIguais.join(", ");
+          add(confirmar, "Aba Projeções com valores digitados (" + faixaM + ")",
+            "Os valores batem com as abas dos meses, então não há erro hoje. Mas, digitados, eles não acompanham ajustes feitos depois na aba do mês. O ideal é refazer o Colar como vínculo.");
+        }
         fatMes = num(pro, 5, colReal);
       }
 
@@ -500,107 +517,188 @@
         if (rTs >= 0) arrecadado = Math.abs(somaLinha(rTs));
       }
 
-      // ---------- 7. Leitura do mês (antes "pontos só para o consultor") ----------
-      var provMes = 0;
-      if (prv) for (var rp = 4; rp <= 15; rp++) {
-        var dpv = lerData(cel(prv, rp, 2));
-        if (dpv && dpv.m === M && dpv.y === Y) provMes = num(prv, rp, 4);
-      }
-      var analise = { positivos: [], atencao: [] };
+      // ---------- 7. Leitura do mês (conta a conta, com cautela) ----------
+      var analise = { positivos: [], atencao: [], contas: [] };
       function bom(t, m) { analise.positivos.push({ texto: t, manual: m || null }); }
-      function atn(t, m) { analise.atencao.push({ texto: t, manual: m || null }); }
       var mediana = function (a) { var b = a.slice().sort(function (x, y) { return x - y; }); if (!b.length) return 0; var h = Math.floor(b.length / 2); return b.length % 2 ? b[h] : (b[h - 1] + b[h]) / 2; };
-      var somaG = function (gn, comp, mm, yy) { return L.reduce(function (a, e) { if (e.gn !== gn || e.valor == null || !e.venc) return a; var ok = comp ? (e.cm === mm && e.cy === yy) : (e.venc.m === mm && e.venc.y === yy); return ok ? a + e.valor : a; }, 0); };
-      var taxasMes = pro ? num(pro, 6, colReal) : 0;
-      var atual = null;
-      if (fatMes > 0) {
-        atual = { fat: fatMes, tax: taxasMes, imp: somaG("impostos", true, M, Y), cpv: somaG("fornecedor produtos", false, M, Y),
-          adm: somaG("administrativo", false, M, Y), pes: somaG("pessoal", false, M, Y) + provMes, lim: somaG("limpeza", false, M, Y),
-          roy: somaG("royalties e propaganda", true, M, Y), so: somaG("socio operador", false, M, Y) };
-        atual.res = atual.fat - atual.tax - atual.imp - atual.cpv - atual.adm - atual.pes - atual.lim - atual.roy;
-        info.push("Faturamento de " + nomeMes + " (Projeções/Realidade): " + brl(fatMes));
-      } else if (pro && abaMes) {
-        add(corrigir, "Faturamento de " + nomeMes + " zerado na aba Projeções", "Verifique o vínculo da aba Projeções com a aba " + nomeMes + ".");
-      }
-      var hist = [];
-      if (ind && atual) {
-        for (var k = 1; k <= 12; k++) {
-          if (k === M) continue;
-          var col = 1 + 2 * (k - 1);
-          if (norm(val(ind, 4, col)) !== "mes finalizado") continue;
-          var fk = num(ind, 6, col); if (fk <= 0) continue;
-          hist.push({ k: k, fat: fk, cpv: num(ind, 9, col), adm: num(ind, 11, col), pes: num(ind, 12, col), lim: num(ind, 13, col), roy: num(ind, 14, col), res: num(ind, 16, col),
-            so: somaG("socio operador", false, k, Y) });
-        }
-        var medFat = mediana(hist.map(function (h) { return h.fat; }));
-        hist = hist.filter(function (h) { return h.fat >= 0.5 * medFat; }); // ignora meses parciais (ex.: inauguração)
-      }
-      if (atual && hist.length >= 2) {
-        var mF = mediana(hist.map(function (h) { return h.fat; }));
-        var prev = hist.filter(function (h) { return h.k === (M === 1 ? 12 : M - 1); })[0];
-        var dF = atual.fat / mF - 1;
-        if (dF >= -0.03) bom("Faturamento de " + brl(atual.fat) + (dF > 0.03 ? ", " + pct(dF) + " acima da mediana da loja no ano (" + brl(mF) + ")" : ", em linha com a mediana da loja no ano (" + brl(mF) + ")") + ".");
-        if (dF > 0.25) atn("Faturamento " + pct(dF) + " acima da mediana da loja. O que puxou o mês (evento, sazonalidade, ação comercial)? Vale entender para repetir.");
-        if (dF < -0.10) atn("Faturamento " + pct(-dF) + " abaixo da mediana da loja no ano (" + brl(atual.fat) + " contra " + brl(mF) + "). O que explica a queda?");
-        var grupos = [
-          { k: "cpv", nome: "CPV", man: MANUAL.cpv }, { k: "pes", nome: "Pessoal", man: MANUAL.pessoal },
-          { k: "adm", nome: "Administrativo", man: MANUAL.fixas }, { k: "lim", nome: "Limpeza", man: MANUAL.cpv }
-        ];
-        grupos.forEach(function (g) {
-          var pa = atual[g.k] / atual.fat, pm = mediana(hist.map(function (h) { return h[g.k] / h.fat; }));
-          if (pa <= pm + 0.01) bom(g.nome + " em " + pct(pa) + " do faturamento, " + (pa < pm - Math.max(0.003, pm * 0.1) ? "abaixo da" : "em linha com a") + " mediana da loja (" + pct(pm) + ").");
-          else if (pa > pm + 0.02) {
-            var extra = "";
-            if (g.k === "cpv" && prev) extra = " As compras foram de " + brl(prev.cpv) + " em " + MESES[prev.k - 1] + " para " + brl(atual.cpv) + ", com faturamento " + (atual.fat < prev.fat ? "menor" : "maior") + " (" + brl(prev.fat) + " → " + brl(atual.fat) + "). Confira se há compra de outro mês, item de outro grupo ou estoque acima do normal.";
-            if (g.k === "pes") {
-              var reschM = [];
-              if (prv) { var rgq = XLSX.utils.decode_range(prv["!ref"]), rM = -1;
-                for (var rq = 4; rq <= 15; rq++) { var dq = lerData(cel(prv, rq, 2)); if (dq && dq.m === M) rM = rq; }
-                if (rM >= 0) for (var cq = 4; cq <= rgq.e.c; cq++) if (norm(val(prv, 2, cq)) === "base calculo" && /rescis/.test(norm(val(prv, rM, cq + 3)))) reschM.push(norm(val(prv, 1, cq)).split(" ")[0]); }
-              var resc = LM.filter(function (e) { var pn = norm(e.para).split(" ")[0]; return e.gn === "pessoal" && e.valor > 0 && (/rescis/.test(e.txt) || (pn && reschM.indexOf(pn) >= 0)); });
-              var dec = LM.filter(function (e) { return e.gn === "pessoal" && e.valor > 0 && /\b13|decimo/.test(e.txt); }).reduce(function (a, e) { return a + e.valor; }, 0);
-              var freM = LM.filter(function (e) { return e.gn === "pessoal" && e.valor > 0 && /freela|free lanc|diaria/.test(e.txt); }).reduce(function (a, e) { return a + e.valor; }, 0);
-              var partes = [];
-              if (resc.length) partes.push("rescisões no mês (" + resc.map(function (e) { return (e.obs ? e.obs : e.para) + " " + brl(e.valor); }).join("; ") + ")");
-              if (dec > 0) partes.push("13º salário " + brl(dec) + " (compensado em parte pelo débito nas provisões)");
-              if (prev && atual.pes > prev.pes) partes.push("folha maior que em " + MESES[prev.k - 1] + " (" + brl(prev.pes) + " → " + brl(atual.pes) + ")");
-              if (freM > 0) partes.push("freelancers " + brl(freM));
-              if (atual.fat < mF) partes.push("faturamento abaixo da mediana");
-              if (partes.length) extra = " Pesam: " + partes.join(", ") + ".";
-            }
-            atn(g.nome + " em " + pct(pa) + " do faturamento, acima da mediana da loja (" + pct(pm) + ")." + extra, g.man);
+      var media = function (a) { return a.length ? a.reduce(function (x, y) { return x + y; }, 0) / a.length : 0; };
+      var R0 = function (v) { return "R$ " + Math.round(v).toLocaleString("pt-BR"); };
+      var pp = function (v) { return (v * 100).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + "%"; };
+      // provisão do mês (coluna "Total provisionado": créditos + débitos do mês)
+      var provDe = {};
+      if (prv) for (var rp = 4; rp <= 15; rp++) { var dpv = lerData(cel(prv, rp, 2)); if (dpv && dpv.y === Y) provDe[dpv.m] = num(prv, rp, 4); }
+      var provCredDeb = function (k) { // créditos e débitos do mês k, somando as colunas de cada funcionário
+        var out = { cred: 0, deb: 0 }; if (!prv) return out;
+        var rgq = XLSX.utils.decode_range(prv["!ref"]), rk = -1;
+        for (var rq = 4; rq <= 15; rq++) { var dq = lerData(cel(prv, rq, 2)); if (dq && dq.m === k && dq.y === Y) rk = rq; }
+        if (rk < 0) return out;
+        for (var cq = 4; cq <= rgq.e.c; cq++) if (norm(val(prv, 2, cq)) === "base calculo") { out.cred += num(prv, rk, cq + 1); out.deb += num(prv, rk, cq + 2); }
+        return out;
+      };
+      // classificação dos lançamentos de Pessoal
+      var catPes = function (e) {
+        var t = e.txt;
+        if (/rescis|13|decimo|ferias/.test(t)) return "cobertos";
+        if (/freela|free lanc|diaria|\bextra\b/.test(t)) return "freelancers";
+        if (/fgts|inss|\bgps\b|dctf|esocial|sindic|contribui/.test(t)) return "encargos";
+        if (/vale|\bvt\b|transp|plano|saude|odont|aliment|refei|consumo|cesta|exame|unimed|farmac/.test(t)) return "beneficios";
+        if (/servi|reten|gorjet|caixinha|taxa/.test(t)) return "taxa";
+        return "folha";
+      };
+      var nomesCat = { folha: "Salários e adiantamentos", encargos: "Encargos (FGTS, INSS)", beneficios: "Benefícios e consumo", freelancers: "Freelancers", taxa: "Taxa de serviço (repasse e retenção)", cobertos: "Rescisões, férias e 13º pagos" };
+      var reschDe = function (k) { // primeiros nomes com rescisão lançada nas provisões no mês k
+        var out = []; if (!prv) return out;
+        var rgq = XLSX.utils.decode_range(prv["!ref"]), rk = -1;
+        for (var rq = 4; rq <= 15; rq++) { var dq = lerData(cel(prv, rq, 2)); if (dq && dq.m === k && dq.y === Y) rk = rq; }
+        if (rk >= 0) for (var cq = 4; cq <= rgq.e.c; cq++) if (norm(val(prv, 2, cq)) === "base calculo" && /rescis/.test(norm(val(prv, rk, cq + 3)))) out.push(norm(val(prv, 1, cq)).split(" ")[0]);
+        return out;
+      };
+      var dadosMes = function (k) {
+        var fat = pro ? num(pro, 5, 2 * k) : 0, tax = pro ? num(pro, 6, 2 * k) : 0;
+        var d = { k: k, fat: fat, tax: tax, imp: 0, cpv: 0, adm: 0, pes: 0, lim: 0, roy: 0, so: 0, prov: provDe[k] || 0, pesCat: {}, forn: {}, admItens: {} };
+        var resc = reschDe(k);
+        L.forEach(function (e) {
+          if (!e.venc || e.valor == null) return;
+          var noK = e.venc.m === k && e.venc.y === Y, compK = e.cm === k && e.cy === Y;
+          if (e.gn === "impostos" && compK) d.imp += e.valor;
+          if (e.gn === "royalties e propaganda" && compK) d.roy += e.valor;
+          if (!noK) return;
+          if (e.gn === "fornecedor produtos") { d.cpv += e.valor; var f = e.para || "(sem nome)"; d.forn[f] = (d.forn[f] || 0) + e.valor; }
+          if (e.gn === "administrativo") { d.adm += e.valor; var a = e.para || "(sem nome)"; d.admItens[a] = (d.admItens[a] || 0) + e.valor; }
+          if (e.gn === "limpeza") d.lim += e.valor;
+          if (e.gn === "socio operador") d.so += e.valor;
+          if (e.gn === "pessoal") {
+            d.pes += e.valor;
+            var c = catPes(e); var pn = norm(e.para).split(" ")[0];
+            if (c === "folha" && pn && resc.indexOf(pn) >= 0) c = "cobertos";
+            d.pesCat[c] = (d.pesCat[c] || 0) + e.valor;
           }
         });
-        var rA = atual.res / atual.fat, rM = mediana(hist.map(function (h) { return h.res / h.fat; }));
-        if (rA >= rM - 0.01) bom("Resultado operacional de " + pct(rA) + " (mediana da loja: " + pct(rM) + ").");
-        else if (rA < rM - 0.05) {
-          var desvios = [];
-          [["cpv", "CPV"], ["pes", "Pessoal"], ["adm", "Administrativo"], ["lim", "Limpeza"], ["roy", "Royalties e FM"]].forEach(function (g) {
-            var esp = mediana(hist.map(function (h) { return h[g[0]] / h.fat; })) * atual.fat, d = atual[g[0]] - esp;
-            if (d > 0.01 * atual.fat) desvios.push({ t: g[1] + " +" + brl(d), d: d });
-          });
-          var soMed = mediana(hist.map(function (h) { return h.so; }));
-          if (atual.so - soMed > 0.01 * atual.fat) desvios.push({ t: "Sócio operador " + brl(atual.so) + " (mediana " + brl(soMed) + ")", d: atual.so - soMed });
-          desvios.sort(function (a, b) { return b.d - a.d; });
-          atn("Resultado operacional de " + pct(rA) + ", contra mediana de " + pct(rM) + " na loja." + (desvios.length ? " O que mais pesou, em relação ao padrão da loja: " + desvios.slice(0, 3).map(function (x) { return x.t; }).join("; ") + "." : ""));
+        d.pesTot = d.pes + d.prov;
+        d.res = d.fat - d.tax - d.imp - d.cpv - d.adm - d.pesTot - d.lim - d.roy;
+        return d;
+      };
+      var atual = null;
+      fatMes = pro ? num(pro, 5, colReal) : 0;
+      if (fatMes > 0) { atual = dadosMes(M); info.push("Faturamento de " + nomeMes + " (Projeções/Realidade): " + brl(fatMes)); }
+      else if (pro && abaMes) add(corrigir, "Faturamento de " + nomeMes + " zerado na aba Projeções", "Verifique o vínculo da aba Projeções com a aba " + nomeMes + ".");
+      // meses de comparação: finalizados, antes do mês conferido, sem meses parciais
+      var hist = [];
+      if (ind && atual) {
+        for (var k = 1; k < M; k++) if (norm(val(ind, 4, 1 + 2 * (k - 1))) === "mes finalizado") { var dk = dadosMes(k); if (dk.fat > 0) hist.push(dk); }
+        var mf = mediana(hist.map(function (h) { return h.fat; }));
+        hist = hist.filter(function (h) { return h.fat >= 0.5 * mf; });
+      }
+      var tri = hist.slice(-3);
+      if (atual && hist.length >= 3) {
+        var nomesTri = tri.map(function (h) { return MESES[h.k - 1].slice(0, 3).toLowerCase(); }).join(", ");
+        info.push("Leitura do mês comparada com o trimestre anterior (" + nomesTri + ") e com a mediana de " + hist.length + " meses finalizados do ano.");
+        // tendência de faturamento
+        var fT = media(tri.map(function (h) { return h.fat; })), fA = mediana(hist.map(function (h) { return h.fat; }));
+        var caindo = tri.length === 3 && tri[2].fat < tri[1].fat && tri[1].fat < tri[0].fat;
+        var subindo = tri.length === 3 && tri[2].fat > tri[1].fat && tri[1].fat > tri[0].fat;
+        var conta = function (id, nome, valor, pctA, pctT, pctAno, menorMelhor, destaques, man) {
+          var acima = pctA - Math.max(pctT, pctAno), abaixo = Math.min(pctT, pctAno) - pctA;
+          var st = "neutro";
+          if (menorMelhor) { if (pctA > pctT + 0.015 && pctA > pctAno + 0.015) st = "atencao"; else if (pctA <= Math.min(pctT, pctAno) * 1.03 + 0.0005) st = "bem"; }
+          else { if (pctA < pctT - 0.03 && pctA < pctAno - 0.03) st = "atencao"; else if (pctA >= Math.max(pctT, pctAno) - 0.005) st = "bem"; }
+          analise.contas.push({ id: id, conta: nome, valor: valor, pct: pctA, trimestre: pctT, ano: pctAno, status: st, destaques: st === "atencao" ? destaques : [], manual: man || null });
+          return st;
+        };
+        // Faturamento
+        var dTri = atual.fat / fT - 1;
+        var stF = "neutro", destF = [];
+        if (atual.fat >= Math.max(fT, fA) * 0.98) stF = "bem";
+        if (atual.fat < fT * 0.92 && atual.fat < fA * 0.92) { stF = "atencao"; }
+        if (caindo) destF.push("O faturamento vem caindo nos últimos meses: " + tri.map(function (h) { return MESES[h.k - 1].slice(0, 3).toLowerCase() + " " + R0(h.fat); }).join(" → ") + " → " + nomeMes.slice(0, 3).toLowerCase() + " " + R0(atual.fat) + ".");
+        if (subindo) destF.push("O faturamento vem subindo nos últimos meses: " + tri.map(function (h) { return MESES[h.k - 1].slice(0, 3).toLowerCase() + " " + R0(h.fat); }).join(" → ") + ".");
+        if (atual.fat > fA * 1.25) destF.push("Mês bem acima do padrão da loja. Vale entender o que puxou (evento, sazonalidade, ação comercial) para repetir.");
+        if (stF === "atencao") destF.unshift("Abaixo do trimestre anterior e da mediana do ano. O que explica a queda?");
+        analise.contas.push({ id: "fat", conta: "Faturamento", valor: atual.fat, pct: null, trimestre: fT, ano: fA, status: stF, destaques: destF, manual: null, emReais: true });
+        if (stF === "bem") bom("Faturamento de " + R0(atual.fat) + ", acima ou em linha com o trimestre anterior (" + R0(fT) + ") e com a mediana do ano (" + R0(fA) + ").");
+        // contas de despesa (% do faturamento)
+        var pctDe = function (key) { return { a: atual[key] / atual.fat, t: media(tri.map(function (h) { return h[key] / h.fat; })), y: mediana(hist.map(function (h) { return h[key] / h.fat; })) }; };
+        // CPV: fornecedores que mais subiram contra o trimestre
+        var varItens = function (campo, n) {
+          var base = {}; tri.forEach(function (h) { Object.keys(h[campo]).forEach(function (f) { base[f] = (base[f] || 0) + h[campo][f] / tri.length; }); });
+          var nomesF = {}; Object.keys(atual[campo]).concat(Object.keys(base)).forEach(function (f) { nomesF[f] = 1; });
+          return Object.keys(nomesF).map(function (f) { return { f: f, a: atual[campo][f] || 0, b: base[f] || 0, d: (atual[campo][f] || 0) - (base[f] || 0) }; })
+            .filter(function (x) { return x.b >= 0 && x.d > Math.max(300, 0.003 * atual.fat); }).sort(function (x, y) { return y.d - x.d; }).slice(0, n);
+        };
+        var c1 = pctDe("cpv");
+        var dC = varItens("forn", 3).map(function (x) { return x.f + ": " + R0(x.a) + " (média do trimestre " + R0(x.b) + ")"; });
+        var cpvTri = media(tri.map(function (h) { return h.cpv; }));
+        if (atual.cpv <= cpvTri * 1.02 && atual.fat < fT) dC = ["As compras não subiram (" + R0(atual.cpv) + " contra " + R0(cpvTri) + " em média no trimestre): o CPV subiu em % porque o faturamento caiu. Vale ajustar as compras ao novo ritmo de vendas."].concat(dC.length ? ["Mesmo assim, estes fornecedores subiram:"].concat(dC) : []);
+        else if (dC.length) dC.unshift("Compras do mês: " + R0(atual.cpv) + " contra " + R0(cpvTri) + " em média no trimestre. Fornecedores que mais subiram:");
+        var stC = conta("cpv", "CPV", atual.cpv, c1.a, c1.t, c1.y, true, dC.length ? dC.concat(["Confira se há compra de outro mês, item de outro grupo ou estoque acima do normal."]) : ["Confira se há compra de outro mês, item de outro grupo ou estoque acima do normal."], MANUAL.cpv);
+        // Pessoal: por tipo de gasto, separando o que é coberto pela provisão
+        var c2 = pctDe("pesTot");
+        var dP = [];
+        var cats = ["folha", "encargos", "beneficios", "freelancers", "taxa"];
+        cats.forEach(function (c) {
+          var a = atual.pesCat[c] || 0, b = media(tri.map(function (h) { return h.pesCat[c] || 0; }));
+          if (a - b > Math.max(500, 0.004 * atual.fat)) {
+            if (c === "taxa" && b < 0) dP.push("Taxa de serviço: " + (a < 0 ? "retenção de " + R0(a) : "sem retenção lançada no mês") + ", contra " + R0(b) + " em média no trimestre. A retenção menor aumenta o Pessoal");
+            else dP.push(nomesCat[c] + ": " + R0(a) + " (média do trimestre " + R0(b) + (b > 0 ? ", +" + Math.round((a / b - 1) * 100) + "%" : "") + ")");
+          }
+        });
+        var cob = atual.pesCat.cobertos || 0, cd = provCredDeb(M);
+        if (cob > 0) {
+          var dif = cob + cd.deb; // débitos são negativos
+          dP.push("Rescisões, férias e 13º pagos: " + R0(cob) + ", com " + R0(-cd.deb) + " de débito nas provisões. " +
+            (Math.abs(dif) <= Math.max(500, 0.15 * cob) ? "Esses pagamentos são compensados pela provisão e não pesam no resultado." :
+              dif > 0 ? "O que passou do provisionado (" + R0(dif) + ") pesa no mês; confira se todos os débitos foram lançados nas provisões." :
+                "O débito nas provisões está maior que o pago (" + R0(-dif) + "); confira os valores."));
         }
-        // Freelancer fora do padrão
-        var freeDe = function (mm) { return L.filter(function (e) { return e.gn === "pessoal" && e.valor > 0 && e.venc && e.venc.m === mm && e.venc.y === Y && /freela|free lanc|diaria/.test(e.txt); }).reduce(function (a, e) { return a + e.valor; }, 0); };
-        var fA = freeDe(M), fMax = Math.max.apply(null, hist.map(function (h) { return freeDe(h.k); }).concat([0]));
-        if (fA > 1000 && fA > 1.5 * fMax) atn("Freelancers: " + brl(fA) + " em " + nomeMes + ", contra no máximo " + brl(fMax) + " nos outros meses do ano. Foi pelo movimento maior ou por falta de escala fixa?", MANUAL.pessoal);
-        // Royalties / FM baixo
-        var rRoy = atual.roy / atual.fat, mRoy = mediana(hist.map(function (h) { return h.roy / h.fat; }));
-        if (mRoy > 0.02 && rRoy < 0.7 * mRoy) atn("Royalties e Fundo de Marketing de " + nomeMes + " (pagos em " + proxMes + "): " + brl(atual.roy) + ", " + pct(rRoy) + " do faturamento, contra " + pct(mRoy) + " nos outros meses. Falta lançar algum boleto ou houve abatimento?", MANUAL.fixas);
+        var stP = conta("pes", "Pessoal", atual.pesTot, c2.a, c2.t, c2.y, true, dP.length ? dP : ["Nenhum tipo de gasto subiu de forma isolada; o aumento vem do conjunto da folha ou do faturamento menor."], MANUAL.pessoal);
+        // Administrativo
+        var c3 = pctDe("adm");
+        var dA = varItens("admItens", 3).map(function (x) { return x.f + ": " + R0(x.a) + " (média do trimestre " + R0(x.b) + ")"; });
+        var stA = conta("adm", "Administrativo", atual.adm, c3.a, c3.t, c3.y, true, dA.length ? ["Itens que mais subiram:"].concat(dA) : ["Confira manutenções, reformas ou compras pontuais lançadas no mês."], MANUAL.fixas);
+        var c4 = pctDe("lim"); conta("lim", "Limpeza", atual.lim, c4.a, c4.t, c4.y, true, ["Confira se há item de limpeza de outro mês ou estoque acima do normal."], MANUAL.cpv);
+        // Resultado operacional
+        var c5 = pctDe("res");
+        var dR = [];
+        [["cpv", "CPV"], ["pesTot", "Pessoal"], ["adm", "Administrativo"], ["lim", "Limpeza"], ["roy", "Royalties e FM"], ["imp", "Impostos"]].forEach(function (g) {
+          var esp = media(tri.map(function (h) { return h[g[0]] / h.fat; })) * atual.fat, d = atual[g[0]] - esp;
+          if (d > 0.01 * atual.fat) dR.push(g[1] + ": " + R0(d) + " acima do padrão do trimestre");
+        });
+        var soT = media(tri.map(function (h) { return h.so; }));
+        if (atual.so - soT > 0.01 * atual.fat) dR.push("Sócio operador: " + R0(atual.so) + " (média do trimestre " + R0(soT) + ")");
+        if (atual.fat < fT * 0.95) dR.push("Faturamento " + Math.round((1 - atual.fat / fT) * 100) + "% abaixo do trimestre, o que aumenta o peso dos custos fixos");
+        conta("res", "Resultado operacional", atual.res, c5.a, c5.t, c5.y, false, dR.length ? ["O que mais pesou:"].concat(dR) : [], null);
+        // positivos
+        analise.contas.forEach(function (c) {
+          if (c.status === "bem" && c.id !== "fat") bom(c.conta + " em " + pp(c.pct) + (c.id === "res" ? "" : " do faturamento") + ", em linha ou melhor que o trimestre anterior (" + pp(c.trimestre) + ") e a mediana do ano (" + pp(c.ano) + ").");
+        });
+        // freelancers e royalties (sinais isolados, mesmo sem a conta estar em atenção)
+        var frA = atual.pesCat.freelancers || 0, frMax = Math.max.apply(null, hist.map(function (h) { return h.pesCat.freelancers || 0; }).concat([0]));
+        if (frA > 1000 && frA > 1.5 * frMax && stP !== "atencao") analise.contas.push({ id: "free", conta: "Freelancers", valor: frA, pct: frA / atual.fat, trimestre: media(tri.map(function (h) { return (h.pesCat.freelancers || 0) / h.fat; })), ano: mediana(hist.map(function (h) { return (h.pesCat.freelancers || 0) / h.fat; })), status: "atencao", destaques: ["Maior valor do ano (antes, no máximo " + R0(frMax) + "). Foi pelo movimento maior ou por falta de escala fixa?"], manual: MANUAL.pessoal });
+        var r1 = pctDe("roy");
+        if (r1.y > 0.02 && r1.a < 0.7 * Math.min(r1.t, r1.y)) analise.contas.push({ id: "roy", conta: "Royalties e FM", valor: atual.roy, pct: r1.a, trimestre: r1.t, ano: r1.y, status: "atencao", destaques: ["Pagos em " + proxMes + ". Falta lançar algum boleto ou houve abatimento?"], manual: MANUAL.fixas });
+        // textos curtos (compatibilidade com telas antigas)
+        analise.contas.forEach(function (c) {
+          if (c.status !== "atencao") return;
+          var cab = c.emReais ? c.conta + ": " + R0(c.valor) + " (trimestre " + R0(c.trimestre) + ", ano " + R0(c.ano) + ")." : c.conta + ": " + pp(c.pct) + (c.id === "res" ? "" : " do faturamento") + " (trimestre " + pp(c.trimestre) + ", ano " + pp(c.ano) + ").";
+          analise.atencao.push({ texto: cab + (c.destaques.length ? " " + c.destaques.join(" ") : ""), manual: c.manual });
+        });
+      } else if (atual) {
+        info.push("Leitura do mês não feita: são necessários pelo menos 3 meses finalizados para comparar.");
       }
       // Lançamentos já feitos do mês seguinte
       var mN = M === 12 ? 1 : M + 1, yN = M === 12 ? Y + 1 : Y;
       var LN = L.filter(function (e) { return e.venc && e.venc.m === mN && e.venc.y === yN; });
       var pagoFuturo = L.filter(function (e) { return e.venc && norm(e.status) === "pago" && e.venc.n > hojeN && e.valor >= 100; });
-      if (pagoFuturo.length) atn("Lançamentos com vencimento futuro já marcados como Pago: " + pagoFuturo.slice(0, 5).map(function (e) { return "linha " + e.linha + " (" + e.para + ", " + brl(e.valor) + ", vence " + dataTxt(e.venc) + ")"; }).join("; ") + ". Se ainda não foram pagos, deixe como A pagar.", MANUAL.status);
       var mapaN = {}, dupN = [];
       LN.forEach(function (e) { if (!(e.valor >= 300)) return; var kk = e.gn + "|" + norm(e.para) + "|" + Math.round(e.valor * 100); (mapaN[kk] = mapaN[kk] || []).push(e); });
       Object.keys(mapaN).forEach(function (kk) { var g = mapaN[kk]; if (g.length === 2 && Math.abs(g[0].venc.n - g[1].venc.n) <= 7) dupN.push(g[0].para + " " + brl(g[0].valor) + " (linhas " + g[0].linha + " e " + g[1].linha + ")"); });
-      if (dupN.length) atn("Já em " + MESES[mN - 1] + ", possíveis duplicados: " + dupN.join("; ") + ". Vale conferir antes de fechar o próximo mês.", MANUAL.duplicados);
+      if (pagoFuturo.length || dupN.length) {
+        var dst = [];
+        if (pagoFuturo.length) dst.push("Vencimento futuro já marcado como Pago (se ainda não pagou, deixe A pagar): " + pagoFuturo.slice(0, 5).map(function (e) { return "linha " + e.linha + " " + e.para + " " + brl(e.valor) + " (" + dataTxt(e.venc) + ")"; }).join("; ") + (pagoFuturo.length > 5 ? " e mais " + (pagoFuturo.length - 5) : "") + ".");
+        if (dupN.length) dst.push("Possíveis duplicados já em " + MESES[mN - 1] + ": " + dupN.join("; ") + ".");
+        analise.contas.push({ id: "prox", conta: "Já lançado de " + MESES[mN - 1], valor: null, status: "atencao", destaques: dst, manual: MANUAL.status });
+        analise.atencao.push({ texto: dst.join(" "), manual: MANUAL.status });
+      }
 
       // ---------- 8. Provisões ----------
       if (prv) {
@@ -704,7 +802,7 @@
         var retPes = LM.filter(function (e) { return e.gn === "pessoal" && e.valor != null && reTs.test(e.txt) &&
           (perto(e.valor, esperado) || perto(e.valor, 2 * esperado) || retImp.some(function (i) { return Math.abs(Math.abs(i.valor) - Math.abs(e.valor)) < 1; })); });
         var pctTxt = regime === "simples" ? "10% em Pessoal + 10% em Impostos" : "16,5% em Pessoal + 16,5% em Impostos";
-        var cab = "Taxa de serviço arrecadada em " + nomeMes + ": " + brl(arrecadado) + " (aba do mês). Retenção correta: " + pctTxt + ", com valor NEGATIVO, ou seja " + brl(-esperado) + " em cada grupo.";
+        var cab = "Arrecadado em " + nomeMes + ": " + brl(arrecadado) + ". No " + (regime === "simples" ? "Simples Nacional (retenção de 20%)" : "Lucro Presumido/Real (retenção de 33%)") + ", o correto é " + brl(-esperado) + " em Pessoal e " + brl(-esperado) + " em Impostos, sempre negativo.";
         var erradas = [], diferentes = [];
         retPes.concat(retImp).forEach(function (e) {
           var lin = "Linha " + e.linha + " (" + e.grupo + ", " + dataTxt(e.venc) + "): de " + brl(e.valor) + " para " + brl(-esperado);
@@ -718,14 +816,15 @@
           analise.positivos.push({ texto: "Retenção da taxa de serviço lançada corretamente (" + brl(arrecadado) + " arrecadados).", manual: MANUAL.caixinha });
         if (diferentes.length) add(confirmar, "Retenção da taxa de serviço com valor diferente do esperado",
           cab + " Se o valor inclui outras retenções (faltas, quebras), confirme que só a parte legal está em Impostos.", diferentes);
-        if (!retPes.length) add(confirmar, "Retenção da taxa de serviço não encontrada em Pessoal",
-          cab + " Não encontrei em Pessoal (" + nomeMes + ") um lançamento de " + brl(-esperado) + ". Se a retenção foi lançada com outro valor, confira o cálculo.");
+        var faltaPes = !retPes.length;
         var soPessoal = retPes.some(function (e) { return e.valor < 0 && perto(e.valor, 2 * esperado); });
         var impDataErrada = !retImp.length ? L.filter(function (e) { return e.gn === "impostos" && vencNoMes(e) && e.valor < 0 && reTs.test(e.txt) && perto(e.valor, esperado); }) : [];
         if (impDataErrada.length) add(confirmar, "Retenção da taxa de serviço em Impostos com vencimento em " + nomeMes,
           "Em Impostos a planilha leva o lançamento para o mês anterior ao vencimento. Lançada com data de " + nomeMes + ", a retenção de " + nomeMes + " conta em " + MESES[(M + 10) % 12] + ". Se ela é de " + nomeMes + ", use vencimento em " + proxMes + ".", impDataErrada.map(desc));
-        if (!retImp.length && !soPessoal && !impDataErrada.length) add(confirmar, "Retenção da taxa de serviço não encontrada em Impostos",
-          cab + " Em Impostos, lance com vencimento em " + proxMes + ". Se a loja não considera a gorjeta na base dos impostos, a retenção pode ser feita toda em Pessoal e este ponto pode ser ignorado.");
+        var faltaImp = !retImp.length && !soPessoal && !impDataErrada.length;
+        if (faltaPes || faltaImp) add(confirmar, "Retenção da taxa de serviço não encontrada" + (faltaPes && faltaImp ? "" : faltaPes ? " em Pessoal" : " em Impostos"), cab,
+          [].concat(faltaPes ? ["Pessoal: lançar " + brl(-esperado) + " com data de " + nomeMes] : [])
+            .concat(faltaImp ? ["Impostos: lançar " + brl(-esperado) + " com vencimento em " + proxMes + " (se a loja não considera a gorjeta na base dos impostos, a retenção pode ficar toda em Pessoal)"] : []));
       }
 
       // ---------- 10. Mês finalizado ----------
