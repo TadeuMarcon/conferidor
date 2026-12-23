@@ -3,7 +3,12 @@
  * versão embutida no HTML quando tem número de versão maior.
  */
 (function () {
-  var VERSAO = "0.4.0";
+  var VERSAO = "0.4.1";
+  // CONTRATO: formato do resultado que a tela entende. Só aumente junto com uma tela nova.
+  // Resultado de conferir(): { corrigir:[item], confirmar:[item], analise:{positivos:[{texto,manual}],atencao:[{texto,manual}]},
+  //   info:[texto], finalizado:bool, manualFinalizar:manual, avisos?:[texto], secoes?:[{titulo,subtitulo,cor:"r"|"a"|"n",itens:[item]}] }
+  // item = { titulo, detalhe, linhas:[texto], manual:{fonte,secao,pag,texto} }
+  var CONTRATO = 1;
 
   var MESES = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho",
     "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
@@ -734,7 +739,7 @@
     return { versao: VERSAO, meses: MESES, abasNecessarias: abasNecessarias, conferir: conferir };
   }
 
-  var motor = { versao: VERSAO, criar: criar };
+  var motor = { versao: VERSAO, contrato: CONTRATO, criar: criar };
   if (typeof window !== "undefined") {
     if (window.__CARREGANDO_REMOTO__) window.MOTOR_REMOTO = motor; else window.MOTOR_LOCAL = motor;
   }
