@@ -3,7 +3,7 @@
  * versão embutida no HTML quando tem número de versão maior.
  */
 (function () {
-  var VERSAO = "0.5.0";
+  var VERSAO = "0.6.0";
   // CONTRATO: formato do resultado que a tela entende. Só aumente junto com uma tela nova.
   // Resultado de conferir(): { corrigir:[item], confirmar:[item], analise:{positivos:[{texto,manual}],atencao:[{texto,manual}]},
   //   info:[texto], finalizado:bool, manualFinalizar:manual, avisos?:[texto], secoes?:[{titulo,subtitulo,cor:"r"|"a"|"n",itens:[item]}] }
@@ -278,49 +278,6 @@
         "Com o mês finalizado, só entra nos Indicadores o que está como Pago. Se já foi pago, troque o status para Pago.",
         naoPago.map(function (e) { return desc(e) + " · " + e.status; }));
 
-      // ---------- 3. Possíveis duplicados ----------
-      var mapa = {};
-      LM.forEach(function (e) {
-        if (e.valor == null || e.valor === 0) return;
-        var k = e.gn + "|" + norm(e.para) + "|" + Math.round(e.valor * 100) + "|" + norm(e.obs);
-        (mapa[k] = mapa[k] || []).push(e);
-      });
-      var dups = [];
-      Object.keys(mapa).forEach(function (k) {
-        var g = mapa[k]; if (g.length < 2) return;
-        g.sort(function (a, b) { return a.venc.n - b.venc.n; });
-        var v0 = Math.abs(g[0].valor), rotina = /freelanc|free lanc|diaria|motoboy|tele entrega|uber|gelo|pao\b|extra\b/.test(norm(g[0].para + " " + g[0].obs));
-        var janela = v0 < 20 ? -1 : (v0 < 100 || rotina) ? 0 : v0 < 300 ? 3 : 31;
-        if (g.length >= 3 && janela > 3) janela = 3; // mesmo valor 3+ vezes no mês = pagamento recorrente (ex.: frete semanal)
-        for (var i = 1; i < g.length; i++) if (g[i].venc.n - g[i - 1].venc.n <= janela) {
-          dups.push("Linhas " + g[i - 1].linha + " e " + g[i].linha + " · " + (g[i].para || "-") + " · " + brl(g[i].valor) + " · " + (g[i].venc.n === g[i - 1].venc.n ? "duas vezes em " + dataTxt(g[i].venc) : dataTxt(g[i - 1].venc) + " e " + dataTxt(g[i].venc)));
-        }
-      });
-      // quase-duplicados: mesmo fornecedor, valor quase igual (erro de digitação) ou mesmo serviço repetido
-      var porPara = {};
-      LM.forEach(function (e) { if (e.valor > 0 && e.para) (porPara[e.gn + "|" + norm(e.para)] = porPara[e.gn + "|" + norm(e.para)] || []).push(e); });
-      var vistos = {};
-      dups.forEach(function (t) { vistos[t.split(" · ")[0]] = 1; });
-      Object.keys(porPara).forEach(function (k) {
-        var g = porPara[k]; if (g.length < 2) return;
-        for (var i = 0; i < g.length; i++) for (var j = i + 1; j < g.length; j++) {
-          var a = g[i], b = g[j];
-          if (Math.round(a.valor * 100) === Math.round(b.valor * 100)) continue;
-          if (/freelanc|free lanc|diaria|motoboy|tele entrega|uber|extra\b/.test(a.txt)) continue;
-          var dias = Math.abs(a.venc.n - b.venc.n);
-          var quaseIgual = dias <= 3 && Math.abs(a.valor - b.valor) <= Math.max(1, 0.01 * Math.max(a.valor, b.valor)) && Math.max(a.valor, b.valor) >= 100;
-          var mesmoServico = dias <= 7 && a.gn === "administrativo" && norm(a.obs) && norm(a.obs) === norm(b.obs) && Math.min(a.valor, b.valor) >= 300 &&
-            !/alugu|condom|luz|energia|agua|contad|internet|sistema|totvs|tef/.test(a.txt);
-          if (!(quaseIgual || mesmoServico)) continue;
-          var x = a.linha < b.linha ? a : b, y = a.linha < b.linha ? b : a;
-          var chave = "Linhas " + x.linha + " e " + y.linha; if (vistos[chave]) continue; vistos[chave] = 1;
-          dups.push(chave + " · " + (x.obs ? x.para + " (" + x.obs + ")" : x.para) + " · " + brl(x.valor) + " em " + dataTxt(x.venc) + " e " + brl(y.valor) + " em " + dataTxt(y.venc) +
-            (quaseIgual ? " · valores quase iguais" : " · mesmo serviço"));
-        }
-      });
-      if (dups.length) add(confirmar, "Possíveis lançamentos duplicados",
-        "Mesmo fornecedor com o mesmo valor no mês (ou valores quase iguais), ou o mesmo serviço lançado duas vezes. São lançamentos diferentes ou duplicados mesmo? Se duplicado, apague um deles.", dups);
-
       // ---------- 4. Despesas que sempre existem ----------
       var proxMes = M === 12 ? "Janeiro" : MESES[M];
       var fixas = [
@@ -337,17 +294,120 @@
         { nome: "FGTS", re: /fgts/ },
         { nome: "INSS", re: /inss|\bgps\b|dctf|previd|esocial/ }
       ];
+      // Reconhecimento das despesas fixas:
+      //  (a) pela palavra-chave no Para Quem / Observação;
+      //  (b) pelo fornecedor já reconhecido em meses anteriores (ex.: "Empresa X Aluguel" em outubro
+      //      faz "Empresa X" valer como aluguel em novembro). Nada é reconhecido por valor.
+      var mesAnterior = function (mm, yy, n) { mm -= n; while (mm < 1) { mm += 12; yy--; } return { m: mm, y: yy }; };
+      var casaChave = function (f, e) {
+        if (f.grupo && e.gn !== f.grupo) return false;
+        if (f.positivo && !(e.valor > 0)) return false;
+        return f.re.test(e.txt) || (f.grupo && f.re.test(norm(e.para)));
+      };
+      var apelidosDe = {}; // nome da despesa -> { "fornecedor normalizado": grupo }
+      fixas.forEach(function (f) {
+        var ap = {};
+        L.forEach(function (e) {
+          if (!e.venc || !e.para || (e.cy > Y || (e.cy === Y && e.cm >= M))) return; // só meses anteriores
+          if (!casaChave(f, e)) return;
+          var completo = norm(e.para);
+          var semChave = completo.split(" ").filter(function (w) { return !f.re.test(w); }).join(" ").replace(/[-–—:|/]+/g, " ").replace(/\s+/g, " ").trim();
+          ap[completo] = e.gn;
+          if (semChave.length >= 4 && semChave !== completo) ap[semChave] = e.gn;
+          // nome que estava só na Observação (ex.: Para Quem "Aluguel", Observação "Land Haus")
+          var obsSem = norm(e.obs).split(" ").filter(function (w) { return !f.re.test(w); }).join(" ").replace(/[-–—:|/]+/g, " ").replace(/\s+/g, " ").trim();
+          if (obsSem.length >= 4 && !/^\d|referente|ref\b|mes\b|pagamento|parcela/.test(obsSem)) ap[obsSem] = e.gn;
+        });
+        apelidosDe[f.nome] = ap;
+      });
+      var reconhece = function (f, e) {
+        if (casaChave(f, e)) return true;
+        if (f.positivo && !(e.valor > 0)) return false;
+        var ap = apelidosDe[f.nome], pn = norm(e.para);
+        return !!(pn && ap[pn] && ap[pn] === e.gn);
+      };
       var faltando = [];
       fixas.forEach(function (f) {
-        var ok = LM.some(function (e) {
-          if (f.grupo && e.gn !== f.grupo) return false;
-          if (f.positivo && !(e.valor > 0)) return false;
-          return f.re.test(e.txt) || (f.grupo && f.re.test(norm(e.para)));
-        });
-        if (!ok) faltando.push(f.nome + (f.prox ? " — vence em " + proxMes + "; se ainda não pagou, lance com status A pagar" : ""));
+        if (LM.some(function (e) { return reconhece(f, e); })) return;
+        var linha = f.nome + (f.prox ? " — vence em " + proxMes + "; se ainda não pagou, lance com status A pagar" : "");
+        // último mês em que a despesa apareceu (até 3 meses antes)
+        var ult = null;
+        for (var b = 1; b <= 3 && !ult; b++) {
+          var mb = mesAnterior(M, Y, b);
+          var ach = L.filter(function (e) { return e.venc && e.cm === mb.m && e.cy === mb.y && reconhece(f, e); });
+          if (ach.length) ult = { m: mb.m, lanc: ach };
+        }
+        if (ult && !f.prox) {
+          var gruposUlt = {}; ult.lanc.forEach(function (e) { gruposUlt[e.gn] = e.grupo; });
+          var vistos = {};
+          for (var b2 = 1; b2 <= 3; b2++) { var mb2 = mesAnterior(M, Y, b2); L.forEach(function (e) { if (e.venc && e.cm === mb2.m && e.cy === mb2.y && e.para) vistos[norm(e.para)] = 1; }); }
+          var ref = ult.lanc.reduce(function (a, e) { return a + (e.valor || 0); }, 0);
+          var novos = LM.filter(function (e) { return gruposUlt[e.gn] && e.valor >= 50 && e.para && !vistos[norm(e.para)] && !fixas.some(function (g) { return g !== f && casaChave(g, e); }); })
+            .sort(function (a, c) { return Math.abs(a.valor - ref) - Math.abs(c.valor - ref); }).slice(0, 3);
+          linha = f.nome + ": em " + MESES[ult.m - 1] + " foi " + ult.lanc.map(function (e) { return "\"" + e.para + "\" " + brl(e.valor) + " (linha " + e.linha + ")"; }).join(" e ") + ". " +
+            (novos.length ? "Lançamentos novos em " + Object.keys(gruposUlt).map(function (k) { return gruposUlt[k]; }).join("/") + " neste mês: " + novos.map(function (e) { return "\"" + e.para + "\" " + brl(e.valor) + " (linha " + e.linha + ")"; }).join(", ") + ". Algum deles é " + f.nome.toLowerCase() + "? Se for, escreva \"" + f.nome.split(" ")[0] + "\" na Observação." : "Não encontrei em " + nomeMes + ". Ficou faltando lançar?");
+        }
+        faltando.push(linha);
       });
       if (faltando.length) add(confirmar, "Despesas regulares que não encontrei em " + nomeMes,
-        "Ficou faltando lançar ou foi lançado com outro nome/observação?", faltando);
+        "Ficou faltando lançar ou foi lançado com outro nome? Dica: nas despesas fixas, escreva o tipo da despesa (Aluguel, Luz, Água, Contador…) na Observação.", faltando);
+
+      // ---------- Possíveis duplicados ----------
+      // Regra: mesmo grupo, mesmo fornecedor, mesmo valor e MESMA DATA. Em datas diferentes, só para
+      // despesas que se pagam uma única vez no mês (aluguel, luz, água, internet, assinaturas…).
+      var reUnica = /alugu|condom|luz|energia|rge|ceee|cpfl|celesc|copel|equatorial|enel|cemig|coprel|certel|agua|corsan|samae|casan|sanepar|dmae|semae|sabesp|aegea|saneamento|internet|claro|vivo|tim|oi|telefon|fibra|provedor|contad|contab|honorar|totvs|tef|sistema|software|spotify|deezer|netflix|youtube|globoplay|amazon prime|streaming|assinatura|mensalidade|plano de saude|unimed|seguro|iptu|alarme|monitoramento|royalt|fundo de marketing|simples|das/;
+      var ehUnica = function (e) { return reUnica.test(e.txt) || fixas.some(function (f) { return !f.positivo && !f.prox && reconhece(f, e); }); };
+      var mapa = {}, dups = [];
+      LM.forEach(function (e) {
+        if (e.valor == null || Math.abs(e.valor) < 20 || !e.venc) return;
+        var k = e.gn + "|" + norm(e.para) + "|" + Math.round(e.valor * 100);
+        (mapa[k] = mapa[k] || []).push(e);
+      });
+      Object.keys(mapa).forEach(function (k) {
+        var g = mapa[k]; if (g.length < 2) return;
+        g.sort(function (a, c) { return a.venc.n - c.venc.n || a.linha - c.linha; });
+        var unica = g.some(ehUnica);
+        if (unica) {
+          dups.push("Linhas " + g.map(function (e) { return e.linha; }).join(" e ") + " · " + (g[0].para || "-") + " · " + brl(g[0].valor) + " · " +
+            (g.every(function (e) { return e.venc.n === g[0].venc.n; }) ? g.length + " vezes em " + dataTxt(g[0].venc) : g.map(function (e) { return dataTxt(e.venc); }).join(", ")) + " · despesa que se paga uma vez por mês");
+          return;
+        }
+        var porDia = {};
+        g.forEach(function (e) { (porDia[e.venc.n] = porDia[e.venc.n] || []).push(e); });
+        Object.keys(porDia).forEach(function (d) {
+          var gd = porDia[d]; if (gd.length < 2) return;
+          // mesma data, mas observações diferentes (ex.: freelancers diferentes) não contam
+          var obsDif = {}; gd.forEach(function (e) { obsDif[norm(e.obs)] = 1; });
+          if (Object.keys(obsDif).length === gd.length && gd.every(function (e) { return norm(e.obs); })) return;
+          dups.push("Linhas " + gd.map(function (e) { return e.linha; }).join(" e ") + " · " + (gd[0].para || "-") + " · " + brl(gd[0].valor) + " · " + gd.length + " vezes em " + dataTxt(gd[0].venc));
+        });
+      });
+      // Mesmo dia e mesmo grupo: valores quase iguais do mesmo fornecedor (ex.: 844,44 e 844,84)
+      // ou valores iguais/quase iguais de fornecedores com nomes diferentes que compartilham uma
+      // palavra própria (ex.: "Frigorífico Gallas" e "Abatedouro Gallas").
+      var genericas = /^(ltda|eireli|me|epp|sa|cia|comercio|comercial|industria|distribuidora|distribuicao|distribuidor|atacado|atacadista|varejo|alimentos|alimento|bebidas|produtos|servicos|servico|frigorifico|abatedouro|mercado|supermercado|mercearia|padaria|fruteira|hortifruti|horti|laticinios|empresa|grupo|brasil|franqueadora|frete|transportes|transporte|loja|casa|central|nova|novo|sul|norte|para|pagamento|boleto|nota|fiscal)$/;
+      var palavras = function (txt) { var o = {}; norm(txt).split(/[^a-z0-9]+/).forEach(function (w) { if (w.length >= 4 && !/^\d+$/.test(w) && !genericas.test(w)) o[w] = 1; }); return o; };
+      var porGrupoDia = {};
+      LM.forEach(function (e) { if (e.valor >= 100 && e.para && e.venc) { var k2 = e.gn + "|" + e.venc.n; (porGrupoDia[k2] = porGrupoDia[k2] || []).push(e); } });
+      Object.keys(porGrupoDia).forEach(function (k2) {
+        var g = porGrupoDia[k2];
+        for (var i = 0; i < g.length; i++) for (var j = i + 1; j < g.length; j++) {
+          var a = g[i], c = g[j];
+          var mesmoValor = Math.round(a.valor * 100) === Math.round(c.valor * 100);
+          var quase = Math.abs(a.valor - c.valor) <= Math.max(1, 0.001 * Math.max(a.valor, c.valor));
+          if (!quase) continue;
+          var mesmoNome = norm(a.para) === norm(c.para);
+          if (mesmoNome && mesmoValor) continue; // já apontado acima
+          var x = a.linha < c.linha ? a : c, y = a.linha < c.linha ? c : a;
+          if (mesmoNome) { dups.push("Linhas " + x.linha + " e " + y.linha + " · " + x.para + " · " + brl(x.valor) + " e " + brl(y.valor) + " em " + dataTxt(x.venc) + " · valores quase iguais"); continue; }
+          if (a.gn === "pessoal" || a.gn === "socio operador") continue; // nomes de pessoas: sobrenome igual não indica duplicidade
+          var pa = palavras(a.para), pc = palavras(c.para);
+          var comum = Object.keys(pa).filter(function (w) { return pc[w]; });
+          if (comum.length) dups.push("Linhas " + x.linha + " e " + y.linha + " · \"" + x.para + "\" " + brl(x.valor) + " e \"" + y.para + "\" " + brl(y.valor) + " em " + dataTxt(x.venc) + " · mesmo fornecedor com nomes diferentes");
+        }
+      });
+      if (dups.length) add(confirmar, "Possíveis lançamentos duplicados",
+        "Mesmo fornecedor (ainda que com nomes diferentes) e mesmo valor na mesma data, ou despesa que se paga uma vez por mês lançada mais de uma vez. São lançamentos diferentes ou duplicados mesmo? Se duplicado, apague um deles.", dups);
 
       // ---------- 4b. Classificação de grupo (limpeza/utensílio em Fornecedor produtos) ----------
       var listaGrupo = {};
@@ -600,8 +660,13 @@
         var conta = function (id, nome, valor, pctA, pctT, pctAno, menorMelhor, destaques, man) {
           var acima = pctA - Math.max(pctT, pctAno), abaixo = Math.min(pctT, pctAno) - pctA;
           var st = "neutro";
-          if (menorMelhor) { if (pctA > pctT + 0.015 && pctA > pctAno + 0.015) st = "atencao"; else if (pctA <= Math.min(pctT, pctAno) * 1.03 + 0.0005) st = "bem"; }
-          else { if (pctA < pctT - 0.03 && pctA < pctAno - 0.03) st = "atencao"; else if (pctA >= Math.max(pctT, pctAno) - 0.005) st = "bem"; }
+          var refMin = Math.min(pctT, pctAno), refMax = Math.max(pctT, pctAno);
+          if (menorMelhor && refMin > 0.02 && pctA < 0.6 * refMin) {
+            st = "atencao"; destaques = ["Muito abaixo do padrão da loja (" + pp(pctA) + " contra " + pp(pctT) + " no trimestre). Antes de comemorar, confira se falta lançar algo no mês" + (id === "pes" ? " (folha, adiantamentos, FGTS, INSS, benefícios)" : id === "cpv" ? " (compras e boletos de fornecedores)" : "") + "."];
+          } else if (!menorMelhor && refMax > 0 && pctA > refMax + 0.12) {
+            st = "atencao"; destaques = ["Muito acima do padrão da loja (" + pp(pctA) + " contra " + pp(pctT) + " no trimestre). Pode faltar lançamento de despesas no mês; confira antes de considerar o resultado."];
+          } else if (menorMelhor) { if (pctA > pctT + 0.015 && pctA > pctAno + 0.015) st = "atencao"; else if (pctA <= refMin * 1.03 + 0.0005) st = "bem"; }
+          else { if (pctA < pctT - 0.03 && pctA < pctAno - 0.03) st = "atencao"; else if (pctA >= refMax - 0.005) st = "bem"; }
           analise.contas.push({ id: id, conta: nome, valor: valor, pct: pctA, trimestre: pctT, ano: pctAno, status: st, destaques: st === "atencao" ? destaques : [], manual: man || null });
           return st;
         };
@@ -691,7 +756,7 @@
       var pagoFuturo = L.filter(function (e) { return e.venc && norm(e.status) === "pago" && e.venc.n > hojeN && e.valor >= 100; });
       var mapaN = {}, dupN = [];
       LN.forEach(function (e) { if (!(e.valor >= 300)) return; var kk = e.gn + "|" + norm(e.para) + "|" + Math.round(e.valor * 100); (mapaN[kk] = mapaN[kk] || []).push(e); });
-      Object.keys(mapaN).forEach(function (kk) { var g = mapaN[kk]; if (g.length === 2 && Math.abs(g[0].venc.n - g[1].venc.n) <= 7) dupN.push(g[0].para + " " + brl(g[0].valor) + " (linhas " + g[0].linha + " e " + g[1].linha + ")"); });
+      Object.keys(mapaN).forEach(function (kk) { var g = mapaN[kk]; if (g.length === 2 && (g[0].venc.n === g[1].venc.n || ehUnica(g[0]))) dupN.push(g[0].para + " " + brl(g[0].valor) + " (linhas " + g[0].linha + " e " + g[1].linha + ")"); });
       if (pagoFuturo.length || dupN.length) {
         var dst = [];
         if (pagoFuturo.length) dst.push("Vencimento futuro já marcado como Pago (se ainda não pagou, deixe A pagar): " + pagoFuturo.slice(0, 5).map(function (e) { return "linha " + e.linha + " " + e.para + " " + brl(e.valor) + " (" + dataTxt(e.venc) + ")"; }).join("; ") + (pagoFuturo.length > 5 ? " e mais " + (pagoFuturo.length - 5) : "") + ".");
@@ -832,7 +897,46 @@
       if (ind) finalizado = norm(val(ind, 4, 1 + 2 * (M - 1))) === "mes finalizado";
       info.push(nomeMes + " na aba Indicadores: " + (finalizado ? "Mês finalizado" : "Mês em aberto"));
 
-      return { corrigir: corrigir, confirmar: confirmar, analise: analise, info: info, finalizado: finalizado, regime: regime, manualFinalizar: MANUAL.finalizar };
+      // ---------- 11. Mês em andamento ou recém-fechado ----------
+      var serial = function (y, m, d) { return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(1899, 11, 30)) / 86400000); };
+      var ultimoDiaN = serial(Y, M + 1, 0);
+      // 5º dia útil do mês seguinte (prazo da folha): sábado conta; domingo e feriados nacionais não
+      var quintoDiaUtil = function (y, m) {
+        var pascoa = (function (a) { var b = a % 19, c = Math.floor(a / 100), d = a % 100, e = Math.floor(c / 4), f = c % 4, g = Math.floor((c + 8) / 25), h = Math.floor((c - g + 1) / 3), i = (19 * b + c - e - h + 15) % 30, k = Math.floor(d / 4), l = d % 4, mm = (32 + 2 * f + 2 * k - i - l) % 7, n = Math.floor((b + 11 * i + 22 * mm) / 451), mes = Math.floor((i + mm - 7 * n + 114) / 31), dia = ((i + mm - 7 * n + 114) % 31) + 1; return serial(a, mes, dia); })(y);
+        var feriados = ["1/1", "21/4", "1/5", "7/9", "12/10", "2/11", "15/11", "20/11", "25/12"];
+        var uteis = 0;
+        for (var d = 1; d <= 31; d++) {
+          var n = serial(y, m, d), wd = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+          if (wd === 0 || feriados.indexOf(d + "/" + m) >= 0 || n === pascoa - 2) continue; // domingo, feriado fixo, Sexta-feira Santa
+          if (++uteis === 5) return n;
+        }
+        return serial(y, m, 7);
+      };
+      var prazoFolhaN = quintoDiaUtil(M === 12 ? Y + 1 : Y, M === 12 ? 1 : M + 1);
+      var emAndamento = hojeN <= ultimoDiaN;
+      // folha do mês muito abaixo do padrão dos 3 meses anteriores = folha provavelmente ainda não lançada
+      var pesDe = function (mm, yy) { return L.filter(function (e) { return e.gn === "pessoal" && e.valor > 0 && e.venc && e.venc.m === mm && e.venc.y === yy; }).reduce(function (a, e) { return a + e.valor; }, 0); };
+      var pesAnt = [1, 2, 3].map(function (b) { var mm = M - b, yy = Y; while (mm < 1) { mm += 12; yy--; } return pesDe(mm, yy); }).filter(function (v) { return v > 0; });
+      var folhaIncompleta = pesAnt.length >= 2 && pesDe(M, Y) < 0.5 * (pesAnt.reduce(function (a, v) { return a + v; }, 0) / pesAnt.length);
+      var emFechamento = !emAndamento && hojeN <= prazoFolhaN && folhaIncompleta;
+      var avisos = [];
+      if (emAndamento || emFechamento) {
+        var dHoje = serialParaData(hojeN);
+        avisos.push(emAndamento
+          ? nomeMes + " ainda está em andamento (hoje é " + dataTxt(dHoje) + "). A conferência considera só o que já foi lançado: os pontos de formato e fórmulas valem desde já, e os lembretes de fechamento aparecem no fim da lista. A Leitura do mês será feita quando o mês terminar."
+          : nomeMes + " terminou há poucos dias e a folha de pagamento ainda parece não estar lançada (Pessoal bem abaixo dos meses anteriores; o prazo da folha vai até " + dataTxt(serialParaData(prazoFolhaN)) + ", 5º dia útil). Os lembretes de fechamento aparecem no fim da lista, e a Leitura do mês será feita quando os lançamentos estiverem completos.");
+        if (finalizado) avisos.push(nomeMes + " já está marcado como Mês finalizado na aba Indicadores, mas " + (emAndamento ? "o mês ainda não terminou" : "os lançamentos parecem incompletos") + ". Volte o campo Planilha atualizada até para o mês anterior e finalize só depois de lançar tudo, senão os Indicadores e a média do ano ficam distorcidos.");
+        // pendências naturais de um mês aberto viram um lembrete só (não são erro ainda)
+        var reNatural = /nao estao como pago|despesas regulares que nao encontrei|despesas regulares bem abaixo|sem base de provisao|nenhuma base de provisao|retencao da taxa de servico nao encontrada|taxa do ifood .* nao lancada|dias sem venda|dias trabalhados|sem entradas lancadas|bases de provisao de/;
+        var lembretes = [];
+        var separa = function (lista) { return lista.filter(function (it) { if (reNatural.test(norm(it.titulo))) { lembretes.push(it.titulo + (it.linhas && it.linhas.length ? " (" + it.linhas.length + ")" : "")); return false; } return true; }); };
+        corrigir = separa(corrigir); confirmar = separa(confirmar);
+        if (lembretes.length) confirmar.push({ titulo: "Lembretes para fechar " + nomeMes, detalhe: "Ainda não são erros, porque o mês está " + (emAndamento ? "em andamento" : "em fechamento") + ". Confira estes pontos quando lançar tudo e rode o conferidor de novo antes de finalizar.", linhas: lembretes, manual: MANUAL.finalizar });
+        analise = { positivos: [], atencao: [], contas: [] };
+        info.push("Leitura do mês suspensa: mês " + (emAndamento ? "em andamento" : "com lançamentos incompletos") + ".");
+      }
+
+      return { corrigir: corrigir, confirmar: confirmar, analise: analise, info: info, avisos: avisos, finalizado: finalizado, regime: regime, manualFinalizar: MANUAL.finalizar };
     }
 
     return { versao: VERSAO, meses: MESES, abasNecessarias: abasNecessarias, conferir: conferir };
