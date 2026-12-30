@@ -3,7 +3,7 @@
  * versão embutida no HTML quando tem número de versão maior.
  */
 (function () {
-  var VERSAO = "0.6.0";
+  var VERSAO = "0.7.0";
   // CONTRATO: formato do resultado que a tela entende. Só aumente junto com uma tela nova.
   // Resultado de conferir(): { corrigir:[item], confirmar:[item], analise:{positivos:[{texto,manual}],atencao:[{texto,manual}]},
   //   info:[texto], finalizado:bool, manualFinalizar:manual, avisos?:[texto], secoes?:[{titulo,subtitulo,cor:"r"|"a"|"n",itens:[item]}] }
@@ -77,6 +77,10 @@
       texto: "A Base Cálculo de cada funcionário é o salário base do FGTS tirado da folha de pagamento (não o salário líquido), na linha do mês de competência; o Crédito é calculado automaticamente (22% ou 27% conforme o regime). 13º e férias pagos vão na coluna Débito com sinal negativo, com contrapartida em Saídas. Na rescisão, lance no Débito, negativo, o mesmo valor do Saldo final, para zerar o saldo – mesmo que a rescisão paga seja maior. Não edite os campos com fórmula." },
     socio: { fonte: MPF, secao: "Aba Saídas (grupo Sócio Operador) e Aba Sócios", pag: "20 e 34 a 35",
       texto: "O grupo Sócio Operador, na aba Saídas, recebe a remuneração do sócio que trabalha na operação. A distribuição de resultados entre os sócios é lançada na aba Sócios, respeitando a real geração de caixa da operação, e não entra nas despesas operacionais." },
+    entrega: { fonte: MPF, secao: "Aba Saídas – Administrativo (logística própria no iFood)", pag: "25",
+      texto: "Quando a loja usa logística própria no iFood, lança em Administrativo o valor pago pelo serviço de entrega e, com sinal negativo, o valor recebido dos clientes como taxa de entrega (Relatório 2 do TOTVS, opção Apenas Entrega). O custo final da entrega é a diferença entre os dois lançamentos." },
+    emprestimo: { fonte: MPF, secao: "Aba Empréstimo", pag: "33 e 34",
+      texto: "Na aba Empréstimo são lançados os valores pagos de empréstimos da loja, sempre com sinal negativo na coluna Valor. Esses lançamentos completam a visão das despesas operacionais e financeiras." },
     caixinha: { fonte: MPF + " (aprofundamento no Manual de Gestão – Despesa de Pessoal)", secao: "Aba Saídas – Impostos e Pessoal (taxa de serviço)", pag: "22, 29 a 31",
       texto: "Para lojas que pagam taxa de serviço, a retenção é dividida: metade com sinal negativo no grupo Impostos e metade com sinal negativo no grupo Pessoal. O Simples Nacional pode reter 20% e o Lucro Presumido/Real 33% do total arrecadado. Se a loja não considera a gorjeta na base dos impostos, não há retenção em Impostos e ela pode ser feita integralmente em Pessoal. A taxa de serviço do mês sai do Relatório 2 do TOTVS (Apenas Salão)." }
   };
@@ -89,6 +93,11 @@
     if (/status|nao estao como pago|sem valor/.test(k)) return MANUAL.status;
     if (/duplicad/.test(k)) return MANUAL.duplicados;
     if (/regulares/.test(k)) return MANUAL.fixas;
+    if (/taxa de entrega/.test(k)) return MANUAL.entrega;
+    if (/emprestimo/.test(k)) return MANUAL.emprestimo;
+    if (/dia sem venda/.test(k)) return MANUAL.entradas;
+    if (/fora do padrao/.test(k)) return MANUAL.duplicados;
+    if (/13|ferias|rescis/.test(k)) return MANUAL.provisoes;
     if (/socio operador/.test(k)) return MANUAL.socio;
     if (/^cpv/.test(k)) return MANUAL.cpv;
     if (/projecoes|vinculo|faturamento/.test(k)) return MANUAL.projecoes;
@@ -136,7 +145,7 @@
       return nomes.filter(function (n) {
         var k = norm(n);
         return k === "saidas" || k === "indicadores" || k === "projecoes" || k === "grupos" ||
-          k.indexOf("provis") === 0 || mesDaAba(k) > 0;
+          k.indexOf("provis") === 0 || k.indexOf("emprestimo") === 0 || mesDaAba(k) > 0;
       });
     }
 
@@ -292,7 +301,8 @@
         { nome: "Guia de impostos (" + (regime === "simples" ? "Simples Nacional" : "impostos do mês") + ")", grupo: "impostos", positivo: true, prox: true,
           re: regime === "simples" ? /simples|\bdas\b|imposto|guia/ : /./ },
         { nome: "FGTS", re: /fgts/ },
-        { nome: "INSS", re: /inss|\bgps\b|dctf|previd|esocial/ }
+        { nome: "INSS", re: /inss|\bgps\b|dctf|previd|esocial/ },
+        { nome: "Sócio operador", re: /./, grupo: "socio operador", soHist: true, multi: true }
       ];
       // Reconhecimento das despesas fixas:
       //  (a) pela palavra-chave no Para Quem / Observação;
@@ -329,6 +339,7 @@
       var faltando = [];
       fixas.forEach(function (f) {
         if (LM.some(function (e) { return reconhece(f, e); })) return;
+        if (f.soHist && ![1, 2, 3].some(function (b) { var mb0 = mesAnterior(M, Y, b); return L.some(function (e) { return e.venc && e.cm === mb0.m && e.cy === mb0.y && casaChave(f, e); }); })) return;
         var linha = f.nome + (f.prox ? " — vence em " + proxMes + "; se ainda não pagou, lance com status A pagar" : "");
         // último mês em que a despesa apareceu (até 3 meses antes)
         var ult = null;
@@ -356,7 +367,7 @@
       // Regra: mesmo grupo, mesmo fornecedor, mesmo valor e MESMA DATA. Em datas diferentes, só para
       // despesas que se pagam uma única vez no mês (aluguel, luz, água, internet, assinaturas…).
       var reUnica = /alugu|condom|luz|energia|rge|ceee|cpfl|celesc|copel|equatorial|enel|cemig|coprel|certel|agua|corsan|samae|casan|sanepar|dmae|semae|sabesp|aegea|saneamento|internet|claro|vivo|tim|oi|telefon|fibra|provedor|contad|contab|honorar|totvs|tef|sistema|software|spotify|deezer|netflix|youtube|globoplay|amazon prime|streaming|assinatura|mensalidade|plano de saude|unimed|seguro|iptu|alarme|monitoramento|royalt|fundo de marketing|simples|das/;
-      var ehUnica = function (e) { return reUnica.test(e.txt) || fixas.some(function (f) { return !f.positivo && !f.prox && reconhece(f, e); }); };
+      var ehUnica = function (e) { return reUnica.test(e.txt) || fixas.some(function (f) { return !f.positivo && !f.prox && !f.multi && reconhece(f, e); }); };
       var mapa = {}, dups = [];
       LM.forEach(function (e) {
         if (e.valor == null || Math.abs(e.valor) < 20 || !e.venc) return;
@@ -428,7 +439,7 @@
       for (var b1 = 1; b1 <= 3; b1++) { var mb = M - b1, yb = Y; if (mb < 1) { mb += 12; yb--; } mesesAnt.push({ m: mb, y: yb }); }
       var queda = [];
       fixas.forEach(function (f) {
-        if (f.positivo) return;
+        if (f.positivo || f.multi) return;
         var soma = function (mm, yy) { return L.filter(function (e) { return e.venc && e.cm === mm && e.cy === yy && e.valor > 0 && (!f.grupo || e.gn === f.grupo) && f.re.test(e.txt); }).reduce(function (a, e) { return a + e.valor; }, 0); };
         var atual = soma(M, Y);
         if (atual <= 0) return;
@@ -517,8 +528,7 @@
           // dias trabalhados x dias com venda (meses já fechados)
           if (wsK && rod != null && k5 <= M) {
             var dInf = num(wsK, rod, 7), dVen = diasComVendaDe(wsK, k5);
-            if (dVen > 0 && dVen <= 3 && dInf <= 3) probProj.push(MESES[k5 - 1] + ": a aba " + nAba + " tem venda lançada em só " + dVen + " dia(s) e " + fmt(dInf) + " dia(s) trabalhado(s) — parece o faturamento do mês inteiro num único dia, o que distorce a média diária. Lance as vendas dia a dia (Relatório 4 do TOTVS) antes de refazer o vínculo");
-            else if (dVen > 0 && Math.abs(dInf - dVen) >= 3) probProj.push(MESES[k5 - 1] + ": a aba " + nAba + " informa " + fmt(dInf) + " dia(s) trabalhado(s), mas há venda lançada em " + dVen + " dias — corrija antes de refazer o vínculo");
+            if (dVen > 3 && Math.abs(dInf - dVen) >= 3) probProj.push(MESES[k5 - 1] + ": a aba " + nAba + " informa " + fmt(dInf) + " dia(s) trabalhado(s), mas há venda lançada em " + dVen + " dias — corrija antes de refazer o vínculo");
           }
         }
         if (probProj.length) add(corrigir, "Aba Projeções: vínculos com as abas dos meses",
@@ -532,7 +542,7 @@
       }
 
       // ---------- 6. Aba do mês: dias, iFood, taxa de serviço ----------
-      var arrecadado = 0;
+      var arrecadado = 0, ifoodVendas = 0, ifoodTaxa = 0;
       if (abaMes) {
         var rgm = XLSX.utils.decode_range(abaMes["!ref"]);
         var linhaPorRotulo = function (re) {
@@ -562,13 +572,41 @@
               add(confirmar, "Dias trabalhados de " + nomeMes, "Na aba " + nomeMes + " (Realidade) estão " + diasInf + " dias, mas há venda lançada em " + diasComVenda + " dias. Qual é o número correto?");
           }
         }
+        // Taxa lançada em dia sem venda: o rodapé calcula Taxas Mês = média das taxas por dia × dias trabalhados,
+        // então um dia com taxa e sem venda entra na média e não nos dias, e as taxas do mês ficam subestimadas.
+        var rFatD = linhaPorRotulo(/^total entradas/), rTaxD = linhaPorRotulo(/^somatorio das taxas/);
+        if (rFatD >= 0 && rTaxD >= 0) {
+          var somaT = 0, nT = 0, nDias = 0, diasSemVenda = [];
+          for (var cc5 = 2; cc5 <= 32; cc5++) {
+            var fv = num(abaMes, rFatD, cc5), tv = num(abaMes, rTaxD, cc5);
+            if (fv > 0) nDias++;
+            if (tv > 0) { somaT += tv; nT++; if (!(fv > 0)) diasSemVenda.push(cc5); }
+          }
+          if (diasSemVenda.length && nT && nDias) {
+            var naPlanilha = somaT / nT * nDias, falta = somaT - naPlanilha;
+            if (falta > Math.max(50, 0.01 * somaT)) {
+              var linhasD = diasSemVenda.map(function (cc6) {
+                var formas = [];
+                for (var rr6 = 1; rr6 <= Math.min(rgm.e.r, 60); rr6++) {
+                  if (norm(val(abaMes, rr6, 0)) !== "(taxa)") continue;
+                  var xt6 = cel(abaMes, rr6, cc6); if (xt6 && typeof xt6.v === "number" && xt6.v !== 0) formas.push(String(val(abaMes, rr6 - 1, 0) || "").trim() + " " + brl(xt6.v));
+                }
+                return "Dia " + (cc6 - 1) + ": taxa lançada (" + (formas.join(", ") || brl(num(abaMes, rTaxD, cc6))) + ") sem venda nesse dia";
+              });
+              linhasD.push("Taxas do mês na planilha: " + brl(naPlanilha) + ", quando o total lançado é " + brl(somaT) + " (" + brl(falta) + " a menos nos Indicadores)");
+              add(corrigir, "Aba " + nomeMes + ": taxa lançada em dia sem venda",
+                "O rodapé da aba calcula as taxas do mês pela média por dia × dias trabalhados. Uma taxa lançada num dia sem venda entra na média, mas não nos dias trabalhados, e as taxas do mês ficam menores do que são. Passe a taxa para um dia que tenha venda (se o mês todo foi lançado num único dia, para a mesma coluna das vendas).", linhasD);
+            }
+          }
+        }
         var rIf = linhaPorRotulo(/^ifood/);
         if (rIf >= 0) {
-          var vendIf = somaLinha(rIf);
+          var vendIf = somaLinha(rIf); ifoodVendas = vendIf;
           var rTx = rIf + 1;
           if (/taxa/.test(norm(val(abaMes, rTx, 0))) && vendIf > 0) {
             var tx = 0, temTx = false;
             for (var c3 = 1; c3 <= 34; c3++) { var x3 = cel(abaMes, rTx, c3); if (x3 && typeof x3.v === "number" && !x3.f && x3.v !== 0) { tx += x3.v; temTx = true; } }
+            ifoodTaxa = tx;
             if (!temTx) add(corrigir, "Taxa do iFood de " + nomeMes + " não lançada", "Pegue o total de Taxas e comissões no Portal do Parceiro (Financeiro > " + nomeMes + ") e lance como valor POSITIVO no campo amarelo da linha (taxa) do iFood.");
             else if (tx < 0) add(corrigir, "Taxa do iFood de " + nomeMes + " lançada negativa (" + brl(tx) + ")", "No portal o valor aparece negativo, mas na planilha deve ser lançado como POSITIVO.");
           }
@@ -765,6 +803,24 @@
         analise.atencao.push({ texto: dst.join(" "), manual: MANUAL.status });
       }
 
+      // ---------- 7b. Contas muito fora do padrão da loja ----------
+      if (atual && hist && hist.length >= 2) {
+        var tri7 = hist.slice(-3), foraP = [];
+        [["tax", "Taxas (cartões e apps)", "confira se a taxa de cada forma de pagamento está na mesma coluna (dia) das vendas e se a taxa do iFood foi lançada"],
+         ["cpv", "CPV", "confira se falta lançar compras, se há compra de outro mês ou duplicada"],
+         ["pesTot", "Pessoal", "confira se falta lançar folha, adiantamentos, FGTS, INSS ou benefícios, ou se há folha de outro mês"],
+         ["adm", "Administrativo", "confira se falta lançar aluguel, contas ou contador, ou se há despesa duplicada ou de outro mês"],
+         ["lim", "Limpeza", "confira se há compra de limpeza faltando, duplicada ou de outro mês"],
+         ["roy", "Royalties e FM", "confira se os boletos de royalties e fundo de marketing foram lançados (vencimento no mês seguinte)"]].forEach(function (g) {
+          var pa = atual[g[0]] / atual.fat, pt = tri7.reduce(function (a, h) { return a + h[g[0]] / h.fat; }, 0) / tri7.length;
+          if (!(pt > 0.005)) return;
+          if ((pa < 0.6 * pt || pa > 1.5 * pt) && Math.abs(pa - pt) >= 0.008)
+            foraP.push(g[1] + ": " + pct(pa) + " do faturamento em " + nomeMes + ", contra " + pct(pt) + " em média no trimestre anterior (" + (pa < pt ? "bem abaixo" : "bem acima") + "): " + g[2] + ".");
+        });
+        if (foraP.length) add(confirmar, "Contas muito fora do padrão da loja em " + nomeMes,
+          "Uma variação tão grande em relação aos meses anteriores costuma indicar lançamento faltando, duplicado ou no mês errado.", foraP);
+      }
+
       // ---------- 8. Provisões ----------
       if (prv) {
         var rgp = XLSX.utils.decode_range(prv["!ref"]);
@@ -857,39 +913,154 @@
           add(corrigir, "Nenhuma base de provisão lançada em " + nomeMes, "Lance a Base Cálculo (salário base FGTS) de cada funcionário na linha de " + nomeMes + " da aba Provisões.");
       }
 
-      // ---------- 9. Taxa de serviço (caixinha) ----------
-      if (arrecadado > 100) {
+      // ---------- 8b. Provisões cruzadas com as Saídas: 13º, férias e rescisão ----------
+      if (prv && emps && emps.length) {
+        var tipoDe = function (t) { t = norm(t); if (/decimo|13\s*[ºo°]|13\s*sal|\b13\b(?!\/)|parcela/.test(t)) return "13"; if (/ferias/.test(t)) return "ferias"; if (/rescis|acerto|demiss|deslig/.test(t)) return "rescisao"; return null; };
+        var nomeTipo = { "13": "13º salário", ferias: "Férias", rescisao: "Rescisão" };
+        var rM8 = linhaMes[M];
+        var primeiro = function (n) { return norm(n).split(" ")[0]; };
+        var cont8 = {}; emps.forEach(function (p0) { var t0 = primeiro(p0.nome); cont8[t0] = (cont8[t0] || 0) + 1; });
+        var chaveEmp = function (nome) { var tk = norm(nome).split(" "); return cont8[tk[0]] > 1 && tk[1] ? tk[0] + " " + tk[1] : tk[0]; };
+        var debitos = {}; // tipo -> [{nome, valor}]
+        var ativos = [];
+        emps.forEach(function (p0) {
+          if (rM8 == null) return;
+          var b0 = num(prv, rM8, p0.c), dv0 = num(prv, rM8, p0.c + 2), mot = String(val(prv, rM8, p0.c + 3) || "");
+          var bAnt = linhaMes[M - 1] != null ? num(prv, linhaMes[M - 1], p0.c) : 0;
+          if (b0 > 0 || bAnt > 0) ativos.push(p0);
+          if (dv0 < 0) { var tp = tipoDe(mot) || "indef"; (debitos[tp] = debitos[tp] || []).push({ nome: p0.nome, valor: dv0, chave: chaveEmp(p0.nome) }); }
+        });
+        var pagos = {}; // tipo -> [lançamentos de Saídas]
+        LM.forEach(function (e) {
+          if (e.gn !== "pessoal" || !(e.valor > 0)) return;
+          var tp = tipoDe(e.para + " " + e.obs);
+          if (!tp) { // pagamento a funcionário com rescisão lançada nas provisões
+            var pn = norm(e.para);
+            if ((debitos.rescisao || []).some(function (d) { return pn === d.chave || pn.indexOf(d.chave + " ") === 0; }) && !/salari|adiant|vale|transp|consumo/.test(e.txt)) tp = "rescisao";
+          }
+          if (tp) (pagos[tp] = pagos[tp] || []).push(e);
+        });
+        var temDeb = function (tp, chave) { return (debitos[tp] || []).concat(debitos.indef || []).some(function (d) { return !chave || d.chave === chave; }); };
+        ["13", "ferias", "rescisao"].forEach(function (tp) {
+          var pg = pagos[tp] || [], db = debitos[tp] || [];
+          if (pg.length) {
+            var semDeb = pg.filter(function (e) {
+              if (!temDeb(tp)) return true;
+              var pn = norm(e.para), emp = emps.filter(function (p0) { var ch = chaveEmp(p0.nome); return pn === ch || pn.indexOf(ch + " ") === 0; })[0];
+              return emp ? !temDeb(tp, chaveEmp(emp.nome)) : false;
+            });
+            if (semDeb.length) add(corrigir, nomeTipo[tp] + " pago em Saídas sem débito nas Provisões",
+              "Todo pagamento de " + nomeTipo[tp].toLowerCase() + " precisa da contrapartida na aba Provisões: lance o mesmo valor, negativo, na coluna Débito do funcionário, na linha de " + nomeMes + ". Sem isso, o custo entra duas vezes no Pessoal (no pagamento e na provisão).", semDeb.map(desc));
+          }
+          if (db.length && !pg.length) add(corrigir, nomeTipo[tp] + ": débito nas Provisões sem o pagamento em Saídas",
+            "Há débito de " + nomeTipo[tp].toLowerCase() + " nas Provisões em " + nomeMes + ", mas não encontrei o pagamento em Saídas. Se foi pago junto com o salário, escreva \"" + (tp === "13" ? "13º" : nomeTipo[tp]) + "\" na Observação do lançamento; se ainda não foi pago, confira o débito.",
+            db.map(function (d) { return d.nome + ": débito de " + brl(d.valor); }));
+        });
+        // 13º em novembro e dezembro
+        if ((M === 11 || M === 12) && ativos.length) {
+          var com13 = {};
+          [11, 12].forEach(function (mm) { if (mm > M || linhaMes[mm] == null) return; emps.forEach(function (p0) { var dv = num(prv, linhaMes[mm], p0.c + 2), mot = String(val(prv, linhaMes[mm], p0.c + 3) || ""); if (dv < 0 && (tipoDe(mot) === "13" || (!tipoDe(mot) && mm === M && (pagos["13"] || []).length))) com13[p0.nome] = 1; }); });
+          var algum = Object.keys(com13).length > 0;
+          var sem13 = ativos.filter(function (p0) { return !com13[p0.nome]; });
+          if (!algum) add(corrigir, "Nenhum débito de 13º salário nas Provisões em " + nomeMes,
+            "A 1ª parcela do 13º vence até 30/11 e a 2ª até 20/12. Lance o 13º pago de cada funcionário, negativo, na coluna Débito da aba Provisões, no mês do pagamento (com o pagamento correspondente em Saídas). Se o 13º ainda não foi pago, fale com a contabilidade.",
+            sem13.slice(0, 30).map(function (p0) { return p0.nome; }));
+          else if (M === 12 && sem13.length) add(corrigir, "Funcionários sem débito de 13º salário nas Provisões (novembro/dezembro)",
+            "Lance o 13º pago de cada um, negativo, na coluna Débito da aba Provisões, no mês do pagamento. Se o funcionário foi admitido há pouco, o 13º é proporcional.", sem13.map(function (p0) { return p0.nome; }));
+        }
+        // virada do ano (janeiro)
+        if (M === 1) {
+          var semAnterior = [], transferidos = [];
+          emps.forEach(function (p0) {
+            var b1 = linhaMes[1] != null ? num(prv, linhaMes[1], p0.c) : 0, d1 = linhaMes[1] != null ? num(prv, linhaMes[1], p0.c + 2) : 0, sa = num(prv, 3, p0.c);
+            if (b1 > 0 && !sa) semAnterior.push(p0.nome);
+            if (sa > 0 && !b1 && !d1) transferidos.push(p0.nome + " · saldo anterior " + brl(sa));
+          });
+          if (semAnterior.length) add(confirmar, "Provisões: funcionários sem Saldo anterior",
+            "É funcionário novo? Se já trabalhava na loja em dezembro, lance o saldo final da planilha do ano anterior no Saldo anterior.", semAnterior);
+          if (transferidos.length) add(confirmar, "Provisões: Saldo anterior de quem não tem base em janeiro",
+            "Pelo manual, quem foi desligado não é transferido para a planilha do ano novo. Se a pessoa saiu da loja, retire-a; se continua, lance a base de janeiro.", transferidos);
+        }
+      }
+
+      // ---------- 8c. Aba Empréstimo: valores devem ser negativos ----------
+      var nEmp = acharAba(wb, function (n, k) { return k.indexOf("emprestimo") === 0; });
+      if (nEmp && wb.Sheets[nEmp] && wb.Sheets[nEmp]["!ref"]) {
+        var we = wb.Sheets[nEmp], rge = XLSX.utils.decode_range(we["!ref"]), cV = 5, cD = 6;
+        for (var ch = 0; ch <= Math.min(rge.e.c, 12); ch++) { var hv = norm(val(we, 1, ch)); if (hv === "valor") cV = ch; if (hv === "data") cD = ch; }
+        var posM = [], posOut = 0;
+        for (var re2 = 2; re2 <= rge.e.r; re2++) {
+          var xv2 = cel(we, re2, cV), dd3 = lerData(cel(we, re2, cD));
+          if (!xv2 || typeof xv2.v !== "number" || !(xv2.v > 0)) continue;
+          if (dd3 && dd3.m === M && dd3.y === Y) posM.push("Linha " + (re2 + 1) + " · " + (val(we, re2, 2) || val(we, re2, 3) || "") + " · " + brl(xv2.v) + " · " + dataTxt(dd3));
+          else posOut++;
+        }
+        if (posM.length || posOut) add(corrigir, "Aba Empréstimo com valor positivo",
+          "Pelo manual, os pagamentos de empréstimo são lançados com sinal negativo na coluna Valor." + (posOut ? " Há também " + posOut + " lançamento(s) positivo(s) em outros meses." : ""), posM);
+      }
+
+      // ---------- 9a. Logística de entrega ----------
+      var reMoto = /motoboy|moto boy|entregador|\bentregas?\b|logistic|tele ?entrega|delivery|lalamove|loggi|uber flash|99 ?entrega/;
+      var motoboy = LM.filter(function (e) { return e.gn === "administrativo" && e.valor > 0 && reMoto.test(e.txt) && !(/frete/.test(e.txt) && !/entrega/.test(e.txt)); });
+      var entregaNeg = LM.filter(function (e) { return e.gn === "administrativo" && e.valor < 0 && /entrega|delivery|motoboy|frete/.test(e.txt); });
+      var totMoto = motoboy.reduce(function (a, e) { return a + e.valor; }, 0), totEntregaNeg = -entregaNeg.reduce(function (a, e) { return a + e.valor; }, 0);
+      var razaoIfood = ifoodVendas > 0 && ifoodTaxa > 0 ? ifoodTaxa / ifoodVendas : null;
+      var logistica = motoboy.length ? "propria" : (razaoIfood != null && razaoIfood > 0.20 ? "ifood" : "indefinida");
+      info.push("Logística de entrega: " + (logistica === "propria" ? "própria (pagamentos de entrega/motoboy em Administrativo: " + brl(totMoto) + ")" : logistica === "ifood" ? "do iFood" : "não identificada") +
+        (razaoIfood != null ? "; taxa do iFood em " + pct(razaoIfood) + " das vendas do iFood" : "") + ".");
+      if (logistica === "propria" && !entregaNeg.length)
+        add(confirmar, "Taxa de entrega recebida não lançada em Administrativo",
+          "Há pagamentos de entrega/motoboy em " + nomeMes + " (" + brl(totMoto) + "), mas não encontrei a taxa de entrega recebida dos clientes lançada como valor negativo em Administrativo. Pegue o valor no Relatório 2 do TOTVS (opção Apenas Entrega) e lance negativo, para fazer a contrapartida dos gastos com entrega.",
+          motoboy.slice(0, 5).map(desc));
+
+      // ---------- 9b. Taxa de serviço (caixinha) ----------
+      var reTs = /servi|reten|gorjet|caixinha|taxa/;
+      var temRetHist = L.some(function (e) { return (e.gn === "pessoal" || e.gn === "impostos") && e.valor < 0 && e.venc && /servi|reten|gorjet|caixinha/.test(e.txt) && (e.cy < Y || (e.cy === Y && e.cm < M)); });
+      if (!temRetHist) info.push("Taxa de serviço: não conferida, porque a loja não tem retenção de taxa de serviço lançada nos meses anteriores (loja sem taxa de serviço).");
+      else {
         var pctGrupo = regime === "simples" ? 0.10 : 0.165;
-        var esperado = Math.round(arrecadado * pctGrupo * 100) / 100;
-        var reTs = /servi|reten|gorjet|caixinha|taxa/;
-        var perto = function (v, alvo) { return Math.abs(Math.abs(v) - alvo) <= Math.max(2, alvo * 0.03); };
+        var pctTxt = regime === "simples" ? "10% em Pessoal e 10% em Impostos" : "16,5% em Pessoal e 16,5% em Impostos";
+        var modo = "semvalor", base = 0;
+        if (logistica === "ifood" && arrecadado > 100) { modo = "exato"; base = arrecadado; }
+        else if (logistica === "propria" && entregaNeg.length && arrecadado - totEntregaNeg > 100) { modo = "estimativa"; base = arrecadado - totEntregaNeg; }
+        var esperado = modo === "semvalor" ? 0 : Math.round(base * pctGrupo * 100) / 100;
+        var perto = function (v, alvo) { return alvo > 0 && Math.abs(Math.abs(v) - alvo) <= Math.max(2, alvo * 0.03); };
         var retImp = LM.filter(function (e) { return e.gn === "impostos" && e.valor != null && reTs.test(e.txt) && !/simples|\bdas\b/.test(e.txt); });
         var retPes = LM.filter(function (e) { return e.gn === "pessoal" && e.valor != null && reTs.test(e.txt) &&
           (perto(e.valor, esperado) || perto(e.valor, 2 * esperado) || retImp.some(function (i) { return Math.abs(Math.abs(i.valor) - Math.abs(e.valor)) < 1; })); });
-        var pctTxt = regime === "simples" ? "10% em Pessoal + 10% em Impostos" : "16,5% em Pessoal + 16,5% em Impostos";
-        var cab = "Arrecadado em " + nomeMes + ": " + brl(arrecadado) + ". No " + (regime === "simples" ? "Simples Nacional (retenção de 20%)" : "Lucro Presumido/Real (retenção de 33%)") + ", o correto é " + brl(-esperado) + " em Pessoal e " + brl(-esperado) + " em Impostos, sempre negativo.";
+        var regTxt = regime === "simples" ? "Simples Nacional (retenção de 20%)" : "Lucro Presumido/Real (retenção de 33%)";
+        var relat = "Relatório 2 do TOTVS (opção Apenas Salão)";
+        var cab = modo === "exato" ? "Arrecadado em " + nomeMes + ": " + brl(arrecadado) + ". No " + regTxt + ", o correto é " + brl(-esperado) + " em Pessoal e " + brl(-esperado) + " em Impostos, sempre negativo."
+          : modo === "estimativa" ? "ESTIMATIVA: a linha \"Taxa de serviço + entrega + repique\" (" + brl(arrecadado) + ") menos a taxa de entrega lançada em Administrativo (" + brl(totEntregaNeg) + ") dá cerca de " + brl(base) + " de taxa de serviço. No " + regTxt + ", seriam cerca de " + brl(-esperado) + " em Pessoal e " + brl(-esperado) + " em Impostos, negativos. Confira o valor no " + relat + " antes de lançar: a linha pode incluir repique."
+          : "Não dá para calcular a retenção por esta planilha: a linha \"Taxa de serviço + entrega + repique\" pode incluir a taxa de entrega da logística própria. Use o valor de taxa de serviço do " + relat + " e lance " + pctTxt + ", negativos.";
         var erradas = [], diferentes = [];
         retPes.concat(retImp).forEach(function (e) {
-          var lin = "Linha " + e.linha + " (" + e.grupo + ", " + dataTxt(e.venc) + "): de " + brl(e.valor) + " para " + brl(-esperado);
           var integralPessoal = e.gn === "pessoal" && !retImp.length && e.valor < 0 && perto(e.valor, 2 * esperado);
           if (integralPessoal) return;
-          if (e.valor > 0 || perto(e.valor, 2 * esperado)) erradas.push(lin);
-          else if (!perto(e.valor, esperado)) diferentes.push("Linha " + e.linha + " (" + e.grupo + ", " + dataTxt(e.venc) + "): lançado " + brl(e.valor) + ", esperado " + brl(-esperado));
+          if (e.valor > 0) erradas.push("Linha " + e.linha + " (" + e.grupo + ", " + dataTxt(e.venc) + "): " + brl(e.valor) + " lançado positivo; a retenção é sempre negativa" + (modo !== "semvalor" ? " (" + (modo === "estimativa" ? "cerca de " : "") + brl(-esperado) + ")" : ""));
+          else if (modo === "exato" && perto(e.valor, 2 * esperado) && retImp.length) erradas.push("Linha " + e.linha + " (" + e.grupo + ", " + dataTxt(e.venc) + "): de " + brl(e.valor) + " para " + brl(-esperado) + " (a retenção é dividida entre Pessoal e Impostos)");
+          else if (modo !== "semvalor" && !perto(e.valor, esperado)) diferentes.push("Linha " + e.linha + " (" + e.grupo + ", " + dataTxt(e.venc) + "): lançado " + brl(e.valor) + ", " + (modo === "estimativa" ? "estimativa" : "esperado") + " " + brl(-esperado));
         });
         if (erradas.length) add(corrigir, "Retenção da taxa de serviço lançada positiva ou com divisão errada", cab, erradas);
-        if (!erradas.length && !diferentes.length && retPes.length && (retImp.length || retPes.some(function (e) { return perto(e.valor, 2 * esperado); })))
+        if (modo === "exato" && !erradas.length && !diferentes.length && retPes.length && (retImp.length || retPes.some(function (e) { return perto(e.valor, 2 * esperado); })))
           analise.positivos.push({ texto: "Retenção da taxa de serviço lançada corretamente (" + brl(arrecadado) + " arrecadados).", manual: MANUAL.caixinha });
-        if (diferentes.length) add(confirmar, "Retenção da taxa de serviço com valor diferente do esperado",
+        if (diferentes.length) add(confirmar, "Retenção da taxa de serviço com valor diferente " + (modo === "estimativa" ? "da estimativa" : "do esperado"),
           cab + " Se o valor inclui outras retenções (faltas, quebras), confirme que só a parte legal está em Impostos.", diferentes);
-        var faltaPes = !retPes.length;
+        // par Pessoal x Impostos quando não há valor de referência
+        if (modo === "semvalor" && retImp.length) {
+          var semPar = retImp.filter(function (i) { return i.valor < 0 && !LM.some(function (e) { return e.gn === "pessoal" && e.valor < 0 && Math.abs(e.valor - i.valor) < 1; }); });
+          if (semPar.length) add(confirmar, "Retenção da taxa de serviço em Impostos sem a mesma retenção em Pessoal", "A retenção é dividida em partes iguais entre Pessoal e Impostos, as duas negativas. " + cab, semPar.map(desc));
+        }
         var soPessoal = retPes.some(function (e) { return e.valor < 0 && perto(e.valor, 2 * esperado); });
-        var impDataErrada = !retImp.length ? L.filter(function (e) { return e.gn === "impostos" && vencNoMes(e) && e.valor < 0 && reTs.test(e.txt) && perto(e.valor, esperado); }) : [];
+        var impDataErrada = !retImp.length ? L.filter(function (e) { return e.gn === "impostos" && vencNoMes(e) && e.valor < 0 && /servi|reten|gorjet|caixinha/.test(e.txt) && (modo === "semvalor" || perto(e.valor, esperado)); }) : [];
         if (impDataErrada.length) add(confirmar, "Retenção da taxa de serviço em Impostos com vencimento em " + nomeMes,
           "Em Impostos a planilha leva o lançamento para o mês anterior ao vencimento. Lançada com data de " + nomeMes + ", a retenção de " + nomeMes + " conta em " + MESES[(M + 10) % 12] + ". Se ela é de " + nomeMes + ", use vencimento em " + proxMes + ".", impDataErrada.map(desc));
+        var temPesNeg = modo === "semvalor" ? LM.some(function (e) { return e.gn === "pessoal" && e.valor < 0 && /servi|reten|gorjet|caixinha/.test(e.txt); }) : retPes.length > 0;
+        var faltaPes = !temPesNeg;
         var faltaImp = !retImp.length && !soPessoal && !impDataErrada.length;
         if (faltaPes || faltaImp) add(confirmar, "Retenção da taxa de serviço não encontrada" + (faltaPes && faltaImp ? "" : faltaPes ? " em Pessoal" : " em Impostos"), cab,
-          [].concat(faltaPes ? ["Pessoal: lançar " + brl(-esperado) + " com data de " + nomeMes] : [])
-            .concat(faltaImp ? ["Impostos: lançar " + brl(-esperado) + " com vencimento em " + proxMes + " (se a loja não considera a gorjeta na base dos impostos, a retenção pode ficar toda em Pessoal)"] : []));
+          [].concat(faltaPes ? ["Pessoal: lançar " + (modo === "semvalor" ? "a retenção" : (modo === "estimativa" ? "cerca de " : "") + brl(-esperado)) + " com data de " + nomeMes] : [])
+            .concat(faltaImp ? ["Impostos: lançar " + (modo === "semvalor" ? "a retenção" : (modo === "estimativa" ? "cerca de " : "") + brl(-esperado)) + " com vencimento em " + proxMes + " (se a loja não considera a gorjeta na base dos impostos, a retenção pode ficar toda em Pessoal)"] : []));
       }
 
       // ---------- 10. Mês finalizado ----------
@@ -927,7 +1098,7 @@
           : nomeMes + " terminou há poucos dias e a folha de pagamento ainda parece não estar lançada (Pessoal bem abaixo dos meses anteriores; o prazo da folha vai até " + dataTxt(serialParaData(prazoFolhaN)) + ", 5º dia útil). Os lembretes de fechamento aparecem no fim da lista, e a Leitura do mês será feita quando os lançamentos estiverem completos.");
         if (finalizado) avisos.push(nomeMes + " já está marcado como Mês finalizado na aba Indicadores, mas " + (emAndamento ? "o mês ainda não terminou" : "os lançamentos parecem incompletos") + ". Volte o campo Planilha atualizada até para o mês anterior e finalize só depois de lançar tudo, senão os Indicadores e a média do ano ficam distorcidos.");
         // pendências naturais de um mês aberto viram um lembrete só (não são erro ainda)
-        var reNatural = /nao estao como pago|despesas regulares que nao encontrei|despesas regulares bem abaixo|sem base de provisao|nenhuma base de provisao|retencao da taxa de servico nao encontrada|taxa do ifood .* nao lancada|dias sem venda|dias trabalhados|sem entradas lancadas|bases de provisao de/;
+        var reNatural = /nao estao como pago|despesas regulares que nao encontrei|despesas regulares bem abaixo|sem base de provisao|nenhuma base de provisao|retencao da taxa de servico nao encontrada|taxa do ifood .* nao lancada|dias sem venda|dias trabalhados|sem entradas lancadas|bases de provisao de|fora do padrao|taxa de entrega recebida|ja lancado/;
         var lembretes = [];
         var separa = function (lista) { return lista.filter(function (it) { if (reNatural.test(norm(it.titulo))) { lembretes.push(it.titulo + (it.linhas && it.linhas.length ? " (" + it.linhas.length + ")" : "")); return false; } return true; }); };
         corrigir = separa(corrigir); confirmar = separa(confirmar);
