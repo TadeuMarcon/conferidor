@@ -3,7 +3,7 @@
  * versão embutida no HTML quando tem número de versão maior.
  */
 (function () {
-  var VERSAO = "0.7.0";
+  var VERSAO = "0.7.1";
   // CONTRATO: formato do resultado que a tela entende. Só aumente junto com uma tela nova.
   // Resultado de conferir(): { corrigir:[item], confirmar:[item], analise:{positivos:[{texto,manual}],atencao:[{texto,manual}]},
   //   info:[texto], finalizado:bool, manualFinalizar:manual, avisos?:[texto], secoes?:[{titulo,subtitulo,cor:"r"|"a"|"n",itens:[item]}] }
@@ -1014,53 +1014,93 @@
           motoboy.slice(0, 5).map(desc));
 
       // ---------- 9b. Taxa de serviço (caixinha) ----------
-      var reTs = /servi|reten|gorjet|caixinha|taxa/;
-      var temRetHist = L.some(function (e) { return (e.gn === "pessoal" || e.gn === "impostos") && e.valor < 0 && e.venc && /servi|reten|gorjet|caixinha/.test(e.txt) && (e.cy < Y || (e.cy === Y && e.cm < M)); });
-      if (!temRetHist) info.push("Taxa de serviço: não conferida, porque a loja não tem retenção de taxa de serviço lançada nos meses anteriores (loja sem taxa de serviço).");
+      // Retenção: só linhas que dizem gorjeta/caixinha/taxa de serviço/retenção, nunca "serviço" ou "taxa" sozinhos
+      // (ICMS = "...Mercadorias e Serviços", ISS, taxas municipais). Repasse aos funcionários (distribuição) não é retenção.
+      var reImpNome = /\bicms\b|\biss\b|issqn|simples|\bdas\b|fundo social|fumdes|fgts|inss|\bgps\b|iptu|alvara|municipal|lixo|coleta|bombeiro|sanitari|darf|irrf|irpj|csll|\bpis\b|cofins/;
+      var reGorj = /gorjet|caixinha|taxa (de )?servic|tx\.? (de )?servic/;
+      var ehRet = function (e) {
+        var t = e.txt;
+        if (/distribui|repasse/.test(t)) return false;
+        if (e.gn === "impostos") return (reGorj.test(t) || /reten/.test(t)) && !reImpNome.test(t);
+        if (e.gn === "pessoal") return reGorj.test(t) || /reten/.test(t);
+        if (e.gn === "administrativo") return reGorj.test(t); // "retenção de perdas/quebras" não é taxa de serviço
+        return false;
+      };
+      var gruposRet = { pessoal: 1, impostos: 1, administrativo: 1 };
+      var antes = function (e) { return e.cy < Y || (e.cy === Y && e.cm < M); };
+      var histRet = L.filter(function (e) { return gruposRet[e.gn] && e.valor < 0 && e.venc && antes(e) && ehRet(e); });
+      // modelo da loja: grupo usado em pelo menos 2 dos 3 meses anteriores (um lançamento isolado não define o modelo)
+      var usaGrupo = function (g) {
+        var meses = {};
+        histRet.forEach(function (e) { var dif = (Y - e.cy) * 12 + (M - e.cm); if (e.gn === g && dif >= 1 && dif <= 3) meses[dif] = 1; });
+        return Object.keys(meses).length >= 2;
+      };
+      var histImp = usaGrupo("impostos");
+      var histAdm = usaGrupo("administrativo");
+      if (!histRet.length) info.push("Taxa de serviço: não conferida, porque a loja não tem retenção de taxa de serviço lançada nos meses anteriores (loja sem taxa de serviço).");
       else {
+        var gruposTxt = ["Pessoal"].concat(histImp ? ["Impostos"] : []).concat(histAdm ? ["Administrativo"] : []);
+        info.push("Taxa de serviço: a loja lança a retenção em " + gruposTxt.join(", ").replace(/, ([^,]*)$/, " e $1") + " (conforme os meses anteriores).");
         var pctGrupo = regime === "simples" ? 0.10 : 0.165;
-        var pctTxt = regime === "simples" ? "10% em Pessoal e 10% em Impostos" : "16,5% em Pessoal e 16,5% em Impostos";
         var modo = "semvalor", base = 0;
-        if (logistica === "ifood" && arrecadado > 100) { modo = "exato"; base = arrecadado; }
-        else if (logistica === "propria" && entregaNeg.length && arrecadado - totEntregaNeg > 100) { modo = "estimativa"; base = arrecadado - totEntregaNeg; }
+        // valor de referência só no modelo do manual (Pessoal + Impostos); com parte em Administrativo, a loja usa outro rateio
+        if (!histAdm) {
+          if (logistica === "ifood" && arrecadado > 100) { modo = "exato"; base = arrecadado; }
+          else if (logistica === "propria" && entregaNeg.length && arrecadado - totEntregaNeg > 100) { modo = "estimativa"; base = arrecadado - totEntregaNeg; }
+        }
         var esperado = modo === "semvalor" ? 0 : Math.round(base * pctGrupo * 100) / 100;
         var perto = function (v, alvo) { return alvo > 0 && Math.abs(Math.abs(v) - alvo) <= Math.max(2, alvo * 0.03); };
-        var retImp = LM.filter(function (e) { return e.gn === "impostos" && e.valor != null && reTs.test(e.txt) && !/simples|\bdas\b/.test(e.txt); });
-        var retPes = LM.filter(function (e) { return e.gn === "pessoal" && e.valor != null && reTs.test(e.txt) &&
-          (perto(e.valor, esperado) || perto(e.valor, 2 * esperado) || retImp.some(function (i) { return Math.abs(Math.abs(i.valor) - Math.abs(e.valor)) < 1; })); });
+        var retMes = LM.filter(function (e) { return gruposRet[e.gn] && e.valor != null && e.valor !== 0 && ehRet(e); });
+        var retImp = retMes.filter(function (e) { return e.gn === "impostos"; });
+        var retPes = retMes.filter(function (e) { return e.gn === "pessoal"; });
         var regTxt = regime === "simples" ? "Simples Nacional (retenção de 20%)" : "Lucro Presumido/Real (retenção de 33%)";
         var relat = "Relatório 2 do TOTVS (opção Apenas Salão)";
         var cab = modo === "exato" ? "Arrecadado em " + nomeMes + ": " + brl(arrecadado) + ". No " + regTxt + ", o correto é " + brl(-esperado) + " em Pessoal e " + brl(-esperado) + " em Impostos, sempre negativo."
           : modo === "estimativa" ? "ESTIMATIVA: a linha \"Taxa de serviço + entrega + repique\" (" + brl(arrecadado) + ") menos a taxa de entrega lançada em Administrativo (" + brl(totEntregaNeg) + ") dá cerca de " + brl(base) + " de taxa de serviço. No " + regTxt + ", seriam cerca de " + brl(-esperado) + " em Pessoal e " + brl(-esperado) + " em Impostos, negativos. Confira o valor no " + relat + " antes de lançar: a linha pode incluir repique."
-          : "Não dá para calcular a retenção por esta planilha: a linha \"Taxa de serviço + entrega + repique\" pode incluir a taxa de entrega da logística própria. Use o valor de taxa de serviço do " + relat + " e lance " + pctTxt + ", negativos.";
-        var erradas = [], diferentes = [];
-        retPes.concat(retImp).forEach(function (e) {
-          var integralPessoal = e.gn === "pessoal" && !retImp.length && e.valor < 0 && perto(e.valor, 2 * esperado);
-          if (integralPessoal) return;
-          if (e.valor > 0) erradas.push("Linha " + e.linha + " (" + e.grupo + ", " + dataTxt(e.venc) + "): " + brl(e.valor) + " lançado positivo; a retenção é sempre negativa" + (modo !== "semvalor" ? " (" + (modo === "estimativa" ? "cerca de " : "") + brl(-esperado) + ")" : ""));
-          else if (modo === "exato" && perto(e.valor, 2 * esperado) && retImp.length) erradas.push("Linha " + e.linha + " (" + e.grupo + ", " + dataTxt(e.venc) + "): de " + brl(e.valor) + " para " + brl(-esperado) + " (a retenção é dividida entre Pessoal e Impostos)");
-          else if (modo !== "semvalor" && !perto(e.valor, esperado)) diferentes.push("Linha " + e.linha + " (" + e.grupo + ", " + dataTxt(e.venc) + "): lançado " + brl(e.valor) + ", " + (modo === "estimativa" ? "estimativa" : "esperado") + " " + brl(-esperado));
-        });
-        if (erradas.length) add(corrigir, "Retenção da taxa de serviço lançada positiva ou com divisão errada", cab, erradas);
-        if (modo === "exato" && !erradas.length && !diferentes.length && retPes.length && (retImp.length || retPes.some(function (e) { return perto(e.valor, 2 * esperado); })))
-          analise.positivos.push({ texto: "Retenção da taxa de serviço lançada corretamente (" + brl(arrecadado) + " arrecadados).", manual: MANUAL.caixinha });
-        if (diferentes.length) add(confirmar, "Retenção da taxa de serviço com valor diferente " + (modo === "estimativa" ? "da estimativa" : "do esperado"),
-          cab + " Se o valor inclui outras retenções (faltas, quebras), confirme que só a parte legal está em Impostos.", diferentes);
-        // par Pessoal x Impostos quando não há valor de referência
-        if (modo === "semvalor" && retImp.length) {
-          var semPar = retImp.filter(function (i) { return i.valor < 0 && !LM.some(function (e) { return e.gn === "pessoal" && e.valor < 0 && Math.abs(e.valor - i.valor) < 1; }); });
-          if (semPar.length) add(confirmar, "Retenção da taxa de serviço em Impostos sem a mesma retenção em Pessoal", "A retenção é dividida em partes iguais entre Pessoal e Impostos, as duas negativas. " + cab, semPar.map(desc));
+          : "";
+        // 1) sinal: retenção é sempre negativa
+        var positivas = retMes.filter(function (e) { return e.valor > 0 && (e.gn === "impostos" || /reten/.test(e.txt)); }); // em Pessoal, "taxa de serviço" positiva é o pagamento à equipe
+        if (positivas.length) add(corrigir, "Retenção da taxa de serviço lançada positiva",
+          "A retenção da taxa de serviço é sempre lançada negativa, porque reduz a despesa do grupo." + (cab ? " " + cab : ""),
+          positivas.map(function (e) { return "Linha " + e.linha + " (" + e.grupo + ", " + dataTxt(e.venc) + "): " + brl(e.valor) + " lançado positivo"; }));
+        var negMes = retMes.filter(function (e) { return e.valor < 0; });
+        var negPes = negMes.filter(function (e) { return e.gn === "pessoal"; }), negImp = negMes.filter(function (e) { return e.gn === "impostos"; });
+        // 2) valor (só quando há referência)
+        if (modo !== "semvalor" && (negPes.length || negImp.length)) {
+          var erradas = [], diferentes = [];
+          var soPes = !negImp.length && negPes.length === 1 && perto(negPes[0].valor, 2 * esperado);
+          if (!soPes) negPes.concat(negImp).forEach(function (e) {
+            if (modo === "exato" && perto(e.valor, 2 * esperado) && negImp.length) erradas.push("Linha " + e.linha + " (" + e.grupo + ", " + dataTxt(e.venc) + "): de " + brl(e.valor) + " para " + brl(-esperado) + " (a retenção é dividida entre Pessoal e Impostos)");
+            else if (!perto(e.valor, esperado)) diferentes.push("Linha " + e.linha + " (" + e.grupo + ", " + dataTxt(e.venc) + "): lançado " + brl(e.valor) + ", " + (modo === "estimativa" ? "estimativa" : "esperado") + " " + brl(-esperado));
+          });
+          if (erradas.length) add(corrigir, "Retenção da taxa de serviço com divisão errada", cab, erradas);
+          if (diferentes.length) add(confirmar, "Retenção da taxa de serviço com valor diferente " + (modo === "estimativa" ? "da estimativa" : "do esperado"),
+            cab + " Se o valor inclui outras retenções (faltas, quebras), confirme que só a parte legal está em Impostos.", diferentes);
+          if (modo === "exato" && !erradas.length && !diferentes.length && !positivas.length)
+            analise.positivos.push({ texto: "Retenção da taxa de serviço lançada corretamente (" + brl(arrecadado) + " arrecadados).", manual: MANUAL.caixinha });
         }
-        var soPessoal = retPes.some(function (e) { return e.valor < 0 && perto(e.valor, 2 * esperado); });
-        var impDataErrada = !retImp.length ? L.filter(function (e) { return e.gn === "impostos" && vencNoMes(e) && e.valor < 0 && /servi|reten|gorjet|caixinha/.test(e.txt) && (modo === "semvalor" || perto(e.valor, esperado)); }) : [];
+        // 3) par Pessoal x Impostos (modelo do manual, sem valor de referência)
+        if (modo === "semvalor" && histImp && negImp.length) {
+          var semPar = negImp.filter(function (i) { return !negPes.some(function (e) { return Math.abs(e.valor - i.valor) < 1; }); });
+          if (semPar.length) add(confirmar, "Retenção da taxa de serviço em Impostos sem a mesma retenção em Pessoal", "A retenção é dividida em partes iguais entre Pessoal e Impostos, as duas negativas.", semPar.map(desc));
+        }
+        // 4) data em Impostos (conta no mês anterior ao vencimento)
+        var impDataErrada = !negImp.length ? L.filter(function (e) { return e.gn === "impostos" && vencNoMes(e) && e.valor < 0 && ehRet(e) && (modo === "semvalor" || perto(e.valor, esperado)); }) : [];
         if (impDataErrada.length) add(confirmar, "Retenção da taxa de serviço em Impostos com vencimento em " + nomeMes,
           "Em Impostos a planilha leva o lançamento para o mês anterior ao vencimento. Lançada com data de " + nomeMes + ", a retenção de " + nomeMes + " conta em " + MESES[(M + 10) % 12] + ". Se ela é de " + nomeMes + ", use vencimento em " + proxMes + ".", impDataErrada.map(desc));
-        var temPesNeg = modo === "semvalor" ? LM.some(function (e) { return e.gn === "pessoal" && e.valor < 0 && /servi|reten|gorjet|caixinha/.test(e.txt); }) : retPes.length > 0;
-        var faltaPes = !temPesNeg;
-        var faltaImp = !retImp.length && !soPessoal && !impDataErrada.length;
-        if (faltaPes || faltaImp) add(confirmar, "Retenção da taxa de serviço não encontrada" + (faltaPes && faltaImp ? "" : faltaPes ? " em Pessoal" : " em Impostos"), cab,
-          [].concat(faltaPes ? ["Pessoal: lançar " + (modo === "semvalor" ? "a retenção" : (modo === "estimativa" ? "cerca de " : "") + brl(-esperado)) + " com data de " + nomeMes] : [])
-            .concat(faltaImp ? ["Impostos: lançar " + (modo === "semvalor" ? "a retenção" : (modo === "estimativa" ? "cerca de " : "") + brl(-esperado)) + " com vencimento em " + proxMes + " (se a loja não considera a gorjeta na base dos impostos, a retenção pode ficar toda em Pessoal)"] : []));
+        // 5) faltando: cobra só os grupos em que a loja já lançava
+        var soPessoal = negPes.some(function (e) { return perto(e.valor, 2 * esperado); });
+        var faltaPes = !negPes.length;
+        var faltaImp = histImp && !retImp.length && !soPessoal && !impDataErrada.length;
+        var faltaAdm = histAdm && !retMes.some(function (e) { return e.gn === "administrativo"; });
+        if (faltaPes || faltaImp || faltaAdm) {
+          var faltam = [].concat(faltaPes ? ["Pessoal"] : []).concat(faltaImp ? ["Impostos"] : []).concat(faltaAdm ? ["Administrativo"] : []);
+          var orient = modo !== "semvalor" ? cab
+            : histImp && !histAdm ? "Use o valor de taxa de serviço do " + relat + " e lance " + (regime === "simples" ? "10% em Pessoal e 10% em Impostos" : "16,5% em Pessoal e 16,5% em Impostos") + ", negativos."
+            : "Nos meses anteriores a loja lançou a retenção em " + gruposTxt.join(", ").replace(/, ([^,]*)$/, " e $1") + ". Use o valor de taxa de serviço do " + relat + " e lance a retenção de " + nomeMes + " do mesmo jeito, negativa.";
+          add(confirmar, "Retenção da taxa de serviço não encontrada em " + faltam.join(", ").replace(/, ([^,]*)$/, " e $1"), orient,
+            faltam.map(function (g) { return g + ": lançar " + (g === "Pessoal" && modo !== "semvalor" ? (modo === "estimativa" ? "cerca de " : "") + brl(-esperado) + " " : g === "Impostos" && modo !== "semvalor" ? (modo === "estimativa" ? "cerca de " : "") + brl(-esperado) + " " : "a retenção ") + (g === "Impostos" ? "com vencimento em " + proxMes : "com data de " + nomeMes); }));
+        }
       }
 
       // ---------- 10. Mês finalizado ----------
